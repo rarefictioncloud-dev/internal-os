@@ -154,38 +154,160 @@ function useTimedToast() {
   return [toast, (t) => setToast({ ...t, key: `${Date.now()}-${Math.random()}` }), () => setToast(null)];
 }
 
-// One notification design for every role and page: white card, red accents, 3-second bar.
+// One notification design for every role and page: white card, red accent rail, 3-second bar.
 function Toast({ toast, icon: Icon, onOpen, onClose }) {
   return (
     <div role="status" aria-live="polite"
-      className="pointer-events-auto w-[min(360px,calc(100vw-32px))] overflow-hidden rounded-2xl border border-red-500/25 bg-white text-black shadow-[0_20px_70px_rgba(0,0,0,.35)]"
-      style={{ animation: "rfmToastIn .25s ease-out" }}>
-      <div className="flex items-start gap-3 p-3">
-        <button type="button" onClick={onOpen} className="flex min-w-0 flex-1 items-start gap-3 text-left">
-          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-red-50 text-red-600"><Icon size={16} /></span>
-          <span className="min-w-0 flex-1">
-            <span className="block text-[10px] font-bold uppercase tracking-[0.16em] text-red-600">{toast.label}</span>
-            <span className="mt-0.5 block truncate text-[12px] font-bold text-black">{toast.title}</span>
-            <span className="mt-0.5 block truncate text-xs text-black/60">{toast.text}</span>
+      className="pointer-events-auto relative w-[min(370px,calc(100vw-32px))] overflow-hidden rounded-[20px] border border-black/[0.07] bg-white text-[#050505] shadow-[0_28px_70px_-14px_rgba(5,5,5,.35),0_2px_8px_rgba(5,5,5,.06)]"
+      style={{ animation: "rfmToastIn .35s cubic-bezier(.2,.9,.25,1.1)" }}>
+      <span className="absolute inset-y-0 left-0 w-[5px] bg-gradient-to-b from-red-500 to-red-700" />
+      <div className="flex items-start gap-3 py-3.5 pl-5 pr-3">
+        <button type="button" onClick={onOpen} className="flex min-w-0 flex-1 items-start gap-3 text-left focus-visible:outline-none">
+          <span className="grid h-11 w-11 shrink-0 place-items-center rounded-[14px] bg-[#050505] text-white shadow-[0_8px_18px_-6px_rgba(5,5,5,.6)]">
+            <Icon size={18} strokeWidth={2} className="text-red-500" />
+          </span>
+          <span className="min-w-0 flex-1 pt-0.5">
+            <span className="block text-[11px] font-semibold text-red-600">{toast.label}</span>
+            <span className="mt-0.5 block truncate text-[13.5px] font-semibold text-[#050505]">{toast.title}</span>
+            <span className="mt-0.5 block truncate text-xs text-black/55">{toast.text}</span>
           </span>
         </button>
         <button type="button" onClick={onClose} aria-label="Dismiss notification"
-          className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-black/35 transition hover:bg-red-50 hover:text-red-600">
+          className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-black/35 transition hover:bg-black/[0.06] hover:text-black focus-visible:outline focus-visible:outline-2 focus-visible:outline-red-500">
           <X size={14} />
         </button>
       </div>
-      <div className="h-[3px] origin-left bg-red-500" style={{ animation: `rfmToastBar ${TOAST_DURATION}ms linear forwards` }} />
+      <div className="h-[3px] origin-left bg-gradient-to-r from-red-600 to-red-400" style={{ animation: `rfmToastBar ${TOAST_DURATION}ms linear forwards` }} />
     </div>
   );
 }
 
 function Badge({ count, label }) {
   return count > 0 ? (
-    <span aria-label={label}
-      className="grid h-5 min-w-5 shrink-0 place-items-center rounded-full bg-red-500 px-1.5 text-[10px] font-bold text-white shadow-[0_0_14px_rgba(239,68,68,.35)]">
-      {count > 99 ? "99+" : count}
+    <span aria-label={label} className="relative grid h-[21px] min-w-[21px] shrink-0 place-items-center">
+      <span className="absolute inset-0 rounded-full bg-red-500/40" style={{ animation: "rfmPing 2.4s cubic-bezier(0,0,.2,1) infinite" }} />
+      <span className="relative grid h-[21px] min-w-[21px] place-items-center rounded-full bg-gradient-to-b from-red-500 to-red-600 px-1.5 text-[10.5px] font-bold tabular-nums leading-none text-white shadow-[0_4px_10px_-2px_rgba(239,68,68,.6),inset_0_1px_0_rgba(255,255,255,.3)]">
+        {count > 99 ? "99+" : count}
+      </span>
     </span>
   ) : null;
+}
+
+// Section titles are stored in caps; show them in sentence case.
+const sentenceCase = (s) => {
+  const lower = String(s).toLowerCase();
+  return lower.charAt(0).toUpperCase() + lower.slice(1);
+};
+
+const shiftChip = (status) => {
+  if (status === "working") return { text: "On shift", dot: "bg-emerald-500", live: true };
+  if (status === "paused") return { text: "Shift paused", dot: "bg-amber-500", live: false };
+  return { text: "Off shift", dot: "bg-black/25", live: false };
+};
+
+// Shared panel used by both the desktop sidebar and the mobile drawer (identical design).
+function SidebarPanel({ sections, badges, onNavigate, onLogout, name, role, shiftStatus }) {
+  const chip = shiftChip(shiftStatus);
+  return (
+    <div className="relative z-10 flex h-full min-h-0 flex-col">
+      {/* BRAND — clean white card */}
+      <div className="px-4 pt-4">
+        <div className="relative flex h-[76px] items-center gap-3 overflow-hidden rounded-[22px] border border-black/[0.08] bg-white px-3.5 shadow-[0_14px_32px_-18px_rgba(5,5,5,.35),0_1px_0_rgba(255,255,255,1)_inset]">
+          <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(135deg,rgba(5,5,5,.025),transparent_55%)]" />
+          <div className="relative grid h-12 w-12 shrink-0 place-items-center overflow-hidden rounded-[15px] border border-black/10 bg-white shadow-[0_8px_20px_-8px_rgba(5,5,5,.35)]">
+            <img src={`${import.meta.env.BASE_URL}models/logo.jpeg`} alt="Rare Fiction" className="h-full w-full object-cover" />
+          </div>
+          <div className="relative min-w-0 leading-none">
+            <span className="block whitespace-nowrap text-[17px] font-extrabold tracking-[-0.02em] text-[#050505]">RFM</span>
+            <span className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-black/[0.08] bg-[#f6f6f4] px-2.5 py-[3px] text-[10.5px] font-semibold text-black/60">
+              <span className="h-1.5 w-1.5 rounded-full bg-red-500" />
+              WorkSpace OS
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* NAVIGATION */}
+      <nav className="relative z-10 min-h-0 flex-1 overflow-y-auto px-3.5 pb-4 pt-6 [scrollbar-color:rgba(5,5,5,.15)_transparent] [scrollbar-width:thin]">
+        {sections.map(([title, items]) => items.length ? (
+          <div key={title} className="mb-6 last:mb-0">
+            <div className="mb-2 flex items-center gap-2 px-3">
+              <span className="h-1 w-3 rounded-full bg-red-500" />
+              <p className="text-[11px] font-semibold tracking-[0.02em] text-black/40">{sentenceCase(title)}</p>
+              <span className="h-px flex-1 bg-gradient-to-r from-black/10 to-transparent" />
+            </div>
+            <div className="space-y-[3px]">
+              {items.map(([label, path, Icon]) => (
+                <NavLink key={path} to={path} end={path === "/"} onClick={onNavigate}
+                  className={({ isActive }) =>
+                    `group relative flex h-[44px] items-center gap-3 overflow-hidden rounded-[14px] px-2.5 text-[13px] tracking-[-0.005em] transition-all duration-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-red-500 ${
+                      isActive
+                        ? "bg-gradient-to-r from-red-50 via-red-50/60 to-white font-semibold text-[#050505] shadow-[inset_0_0_0_1px_rgba(239,68,68,.28),0_10px_24px_-14px_rgba(239,68,68,.6)]"
+                        : "font-medium text-black/55 hover:translate-x-[3px] hover:bg-black/[0.035] hover:text-[#050505]"
+                    }`}>
+                  {({ isActive }) => {
+                    const [count = 0, aria] = badges[label] || [];
+                    return (
+                      <>
+                        <span className={`absolute left-0 top-1/2 w-[3px] -translate-y-1/2 rounded-r-full bg-red-500 transition-all duration-300 ${isActive ? "h-6 opacity-100" : "h-2 opacity-0"}`} />
+                        <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-[11px] transition-all duration-300 ${
+                          isActive
+                            ? "bg-[#050505] text-red-500 shadow-[0_8px_16px_-6px_rgba(5,5,5,.6)]"
+                            : "bg-black/[0.04] text-black/55 group-hover:bg-red-50 group-hover:text-red-600"
+                        }`}>
+                          <Icon size={16} strokeWidth={isActive ? 2.1 : 1.8} />
+                        </span>
+                        <span className="min-w-0 flex-1 truncate">{label}</span>
+                        <Badge count={count} label={aria} />
+                      </>
+                    );
+                  }}
+                </NavLink>
+              ))}
+            </div>
+          </div>
+        ) : null)}
+      </nav>
+
+      {/* SHIFT + USER + SIGN OUT */}
+      <div className="relative z-10 space-y-2.5 border-t border-black/[0.07] bg-gradient-to-t from-black/[0.025] to-transparent p-3.5">
+        <div className="flex items-center gap-2 px-1.5 text-[11px] font-medium text-black/50">
+          <span className="relative grid h-2 w-2 place-items-center">
+            {chip.live ? <span className="absolute inset-0 rounded-full bg-emerald-500/60" style={{ animation: "rfmPing 2s cubic-bezier(0,0,.2,1) infinite" }} /> : null}
+            <span className={`relative h-2 w-2 rounded-full ${chip.dot}`} />
+          </span>
+          {chip.text}
+        </div>
+        <div className="flex items-center gap-3 rounded-[18px] border border-black/[0.08] bg-white py-2 pl-3.5 pr-1.5 shadow-[0_10px_24px_-14px_rgba(5,5,5,.3)]">
+          <span className="min-w-0 flex-1 leading-tight">
+            <span className="block truncate text-[13px] font-semibold text-[#050505]">{name || "Team member"}</span>
+            <span className="mt-0.5 block truncate text-[11px] font-medium text-black/45">{sentenceCase(role || "Employee")}</span>
+          </span>
+          <button type="button" onClick={onLogout} aria-label="Sign out" title="Sign out"
+            className="grid h-9 w-9 shrink-0 place-items-center rounded-[12px] text-black/40 transition-all duration-200 hover:bg-red-50 hover:text-red-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-red-500">
+            <LogOut size={16} strokeWidth={1.9} />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Light atmosphere shared by both panels: faint red washes, a faded dot grid and a hairline edge.
+function PanelBackdrop() {
+  return (
+    <div className="pointer-events-none absolute inset-0 overflow-hidden">
+      <div className="absolute -left-24 -top-24 h-72 w-72 rounded-full bg-red-500/[0.04] blur-[80px]" />
+      <div className="absolute -bottom-32 -right-28 h-72 w-72 rounded-full bg-red-500/[0.03] blur-[80px]" />
+      <div className="absolute inset-0 opacity-70" style={{
+        backgroundImage: "radial-gradient(rgba(5,5,5,.09) 1px, transparent 1px)",
+        backgroundSize: "20px 20px",
+        maskImage: "linear-gradient(180deg, #000, transparent 55%)",
+        WebkitMaskImage: "linear-gradient(180deg, #000, transparent 55%)",
+      }} />
+      <div className="absolute right-0 top-0 h-full w-px bg-gradient-to-b from-transparent via-red-500/35 to-transparent" />
+    </div>
+  );
 }
 
 export default function Sidebar({ mobileMenuOpen = false, setMobileMenuOpen = () => {} }) {
@@ -409,238 +531,61 @@ export default function Sidebar({ mobileMenuOpen = false, setMobileMenuOpen = ()
     Bills: [billUnread, `${billUnread} bills uploaded`],
   };
 
+  const displayName = profile?.name || user?.displayName || "";
+
   return (
     <>
       <style>{`
-        @keyframes rfmToastIn { from { opacity: 0; transform: translateY(-8px) } to { opacity: 1; transform: none } }
+        @keyframes rfmToastIn { from { opacity: 0; transform: translateY(-12px) scale(.96) } to { opacity: 1; transform: none } }
         @keyframes rfmToastBar { from { transform: scaleX(1) } to { transform: scaleX(0) } }
+        @keyframes rfmDrawerIn { from { transform: translateX(-100%) } to { transform: none } }
+        @keyframes rfmPing { 75%, 100% { transform: scale(1.9); opacity: 0 } }
+        @media (prefers-reduced-motion: reduce) {
+          [role="status"], aside, aside * { animation: none !important; }
+        }
       `}</style>
 
       {/* ================= DESKTOP SIDEBAR ================= */}
-      <aside className="fixed inset-y-0 left-0 z-40 hidden w-[272px] flex-col overflow-hidden border-r border-[#e7e5e1] bg-[#f7f7f5] text-slate-900 shadow-[24px_0_70px_rgba(15,23,42,0.08)] md:flex">
-        <div className="pointer-events-none absolute inset-0 overflow-hidden">
-          <div className="absolute -left-28 -top-28 h-72 w-72 rounded-full bg-red-500/[0.035] blur-3xl" />
-          <div className="absolute -bottom-32 -right-24 h-72 w-72 rounded-full bg-red-500/[0.025] blur-3xl" />
-          <div className="absolute inset-0 opacity-[0.035]" style={{
-            backgroundImage: "linear-gradient(rgba(15,23,42,.025) 1px,transparent 1px),linear-gradient(90deg,rgba(15,23,42,.025) 1px,transparent 1px)",
-            backgroundSize: "46px 46px",
-          }} />
-          <div className="absolute right-0 top-0 h-full w-px bg-gradient-to-b from-transparent via-red-500/18 to-transparent" />
-        </div>
-
-        <div className="relative z-10 flex h-full min-h-0 flex-col">
-          {/* BRAND */}
-          <div className="px-4 pt-4">
-            <div className="group relative flex h-[78px] items-center gap-3 overflow-hidden rounded-[20px] border border-[#e2e0dc] bg-white px-3.5 shadow-[0_8px_25px_rgba(15,23,42,.06)] transition-all duration-300 hover:border-red-200 hover:bg-white">
-              <span className="absolute left-0 top-1/2 h-9 w-[2px] -translate-y-1/2 rounded-r-full bg-red-500 shadow-[0_0_12px_rgba(239,68,68,.65)]" />
-              <div className="relative grid h-12 w-12 shrink-0 place-items-center overflow-hidden rounded-[14px] border border-[#e2e0dc] bg-white shadow-[0_8px_28px_rgba(15,23,42,.07)]">
-                <img src={`${import.meta.env.BASE_URL}models/logo.jpeg`} alt="Rare Fiction" className="h-full w-full object-cover" />
-              </div>
-              <div className="min-w-0 leading-none">
-                <span className="whitespace-nowrap text-[13px] font-bold uppercase tracking-[0.11em] text-slate-900">RareFiction</span>
-                <p className="mt-2 text-[8px] font-bold uppercase tracking-[0.34em] text-red-500">OS</p>
-              </div>
-              <span className="absolute right-3 top-3 h-1.5 w-1.5 rounded-full bg-red-500 shadow-[0_0_10px_rgba(239,68,68,.85)]" />
-            </div>
-          </div>
-
-          {/* RFM OS DIVIDER */}
-          <div className="relative z-10 flex items-center gap-2.5 px-7 pb-1 pt-7">
-            <span className="h-px w-6 bg-red-500 shadow-[0_0_8px_rgba(239,68,68,.45)]" />
-            <span className="text-[8px] font-bold uppercase tracking-[0.34em] text-slate-400">RFM OS</span>
-          </div>
-
-          {/* NAVIGATION */}
-          <nav className="relative z-10 min-h-0 flex-1 overflow-y-auto px-4 py-3 [scrollbar-color:rgba(15,23,42,.12)_transparent] [scrollbar-width:thin]">
-            {sections.map(([title, items]) => items.length ? (
-              <div key={title} className="mb-7 last:mb-0">
-                <p className="mb-2.5 px-3 text-[8px] font-bold tracking-[0.27em] text-slate-400">{title}</p>
-                <div className="space-y-1">
-                  {items.map(([label, path, Icon]) => (
-                    <NavLink key={path} to={path} end={path === "/"}
-                      className={({ isActive }) =>
-                        `group relative flex h-[44px] items-center gap-3 rounded-[14px] px-3.5 text-[12px] font-medium tracking-[-0.01em] transition-all duration-200 ${
-                          isActive
-                            ? "border border-red-500/20 bg-red-50 text-slate-900 shadow-[inset_0_1px_0_rgba(239,68,68,.08),0_8px_28px_rgba(15,23,42,.06)]"
-                            : "border border-transparent text-slate-500 hover:border-[#e7e5e1] hover:bg-white/70 hover:text-slate-900"
-                        }`}>
-                      {({ isActive }) => {
-                        const [count = 0, aria] = badges[label] || [];
-                        return (
-                          <>
-                            <span className={`absolute -left-4 top-1/2 h-7 w-[3px] -translate-y-1/2 rounded-r-full transition-all duration-300 ${isActive ? "bg-red-500 shadow-[0_0_12px_rgba(239,68,68,.8)]" : "bg-transparent"}`} />
-                            <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-[10px] transition-all duration-200 ${isActive ? "bg-red-50 text-red-500" : "bg-transparent text-slate-400 group-hover:bg-white group-hover:text-slate-700"}`}>
-                              <Icon size={16} strokeWidth={isActive ? 2 : 1.7} />
-                            </span>
-                            <span className="min-w-0 flex-1 truncate">{label}</span>
-                            <Badge count={count} label={aria} />
-                            {isActive && !count ? <span className="h-1.5 w-1.5 rounded-full bg-red-500 shadow-[0_0_9px_rgba(239,68,68,.75)]" /> : null}
-                          </>
-                        );
-                      }}
-                    </NavLink>
-                  ))}
-                </div>
-              </div>
-            ) : null)}
-
-            {/* SIGN OUT */}
-            <div className="mt-5 border-t border-[#e7e5e1] pb-4 pt-3">
-              <button type="button" onClick={logout}
-                className="group flex h-[44px] w-full items-center gap-3 rounded-[14px] border border-transparent px-3.5 text-[12px] font-medium tracking-[-0.01em] text-slate-500 transition-all duration-300 hover:border-red-500/20 hover:bg-red-500/[0.025] hover:text-white/90">
-                <span className="grid h-8 w-8 shrink-0 place-items-center rounded-[10px] text-white/25 transition-all duration-300 group-hover:bg-red-500/[0.035] group-hover:text-red-400">
-                  <LogOut size={16} strokeWidth={1.7} />
-                </span>
-                <span className="flex-1 text-left">Sign out</span>
-                <span className="text-[13px] text-slate-300 transition-all duration-300 group-hover:translate-x-0.5 group-hover:text-red-500">→</span>
-              </button>
-            </div>
-          </nav>
-        </div>
+      <aside className="fixed inset-y-0 left-0 z-40 hidden w-[276px] flex-col overflow-hidden border-r border-black/[0.08] bg-white text-[#050505] shadow-[20px_0_60px_-34px_rgba(5,5,5,0.28)] md:flex">
+        <PanelBackdrop />
+        <SidebarPanel
+          sections={sections}
+          badges={badges}
+          onNavigate={undefined}
+          onLogout={logout}
+          name={displayName}
+          role={role}
+          shiftStatus={shift.status}
+        />
       </aside>
 
-      {/* ================= MOBILE SIDEBAR — EXACT DESKTOP REPLICA ================= */}
+      {/* ================= MOBILE SIDEBAR — SAME DESIGN AS DESKTOP ================= */}
       {mobileMenuOpen ? (
         <>
           <button
             type="button"
             aria-label="Close navigation"
             onClick={() => setMobileMenuOpen(false)}
-            className="fixed inset-0 z-40 bg-black/60 backdrop-blur-[2px] md:hidden"
+            className="fixed inset-0 z-40 bg-black/50 backdrop-blur-[3px] md:hidden"
           />
 
-          <aside className="fixed inset-y-0 left-0 z-[60] flex w-[272px] flex-col overflow-hidden border-r border-[#e7e5e1] bg-[#f7f7f5] text-slate-900 shadow-[24px_0_70px_rgba(15,23,42,0.08)] md:hidden">
-            <div className="pointer-events-none absolute inset-0 overflow-hidden">
-              <div className="absolute -left-28 -top-28 h-72 w-72 rounded-full bg-red-500/[0.035] blur-3xl" />
-              <div className="absolute -bottom-32 -right-24 h-72 w-72 rounded-full bg-red-500/[0.025] blur-3xl" />
-              <div
-                className="absolute inset-0 opacity-[0.035]"
-                style={{
-                  backgroundImage:
-                    "linear-gradient(rgba(15,23,42,.025) 1px,transparent 1px),linear-gradient(90deg,rgba(15,23,42,.025) 1px,transparent 1px)",
-                  backgroundSize: "46px 46px",
-                }}
-              />
-              <div className="absolute right-0 top-0 h-full w-px bg-gradient-to-b from-transparent via-red-500/25 to-transparent" />
-            </div>
-
-            <div className="relative z-10 flex h-full min-h-0 flex-col">
-              {/* BRAND — same as desktop */}
-              <div className="px-4 pt-4">
-                <div className="group relative flex h-[78px] items-center gap-3 overflow-hidden rounded-[20px] border border-white/80 bg-white px-3.5 shadow-[0_8px_25px_rgba(15,23,42,.06)]">
-                  <span className="absolute left-0 top-1/2 h-9 w-[2px] -translate-y-1/2 rounded-r-full bg-red-500 shadow-[0_0_12px_rgba(239,68,68,.65)]" />
-                  <div className="relative grid h-12 w-12 shrink-0 place-items-center overflow-hidden rounded-[14px] border border-[#e2e0dc] bg-white shadow-[0_8px_28px_rgba(15,23,42,.07)]">
-                    <img
-                      src={`${import.meta.env.BASE_URL}models/logo.jpeg`}
-                      alt="Rare Fiction"
-                      className="h-full w-full object-cover"
-                    />
-                  </div>
-                  <div className="min-w-0 leading-none">
-                    <span className="whitespace-nowrap text-[13px] font-bold uppercase tracking-[0.11em] text-slate-900">
-                      RareFiction
-                    </span>
-                    <p className="mt-2 text-[8px] font-bold uppercase tracking-[0.34em] text-red-500">
-                      OS
-                    </p>
-                  </div>
-                  <span className="absolute right-3 top-3 h-1.5 w-1.5 rounded-full bg-red-500 shadow-[0_0_10px_rgba(239,68,68,.85)]" />
-                </div>
-              </div>
-
-              {/* RFM OS DIVIDER — same as desktop */}
-              <div className="relative z-10 flex items-center gap-2.5 px-7 pb-1 pt-7">
-                <span className="h-px w-6 bg-red-500 shadow-[0_0_8px_rgba(239,68,68,.45)]" />
-                <span className="text-[8px] font-bold uppercase tracking-[0.34em] text-slate-400">
-                  RFM OS
-                </span>
-              </div>
-
-              {/* NAVIGATION — same sections, same items, same badges */}
-              <nav className="relative z-10 min-h-0 flex-1 overflow-y-auto px-4 py-3 [scrollbar-color:rgba(15,23,42,.12)_transparent] [scrollbar-width:thin]">
-                {sections.map(([title, items]) =>
-                  items.length ? (
-                    <div key={`mobile-${title}`} className="mb-7 last:mb-0">
-                      <p className="mb-2.5 px-3 text-[8px] font-bold tracking-[0.27em] text-slate-400">
-                        {title}
-                      </p>
-
-                      <div className="space-y-1">
-                        {items.map(([label, path, Icon]) => (
-                          <NavLink
-                            key={`mobile-${path}`}
-                            to={path}
-                            end={path === "/"}
-                            onClick={() => setMobileMenuOpen(false)}
-                            className={({ isActive }) =>
-                              `group relative flex h-[44px] items-center gap-3 rounded-[14px] px-3.5 text-[12px] font-medium tracking-[-0.01em] transition-all duration-200 ${
-                                isActive
-                                  ? "border border-red-500/20 bg-red-50 text-slate-900 shadow-[inset_0_1px_0_rgba(239,68,68,.08),0_8px_28px_rgba(15,23,42,.06)]"
-                                  : "border border-transparent text-slate-500 hover:border-[#e7e5e1] hover:bg-white/70 hover:text-slate-900"
-                              }`
-                            }
-                          >
-                            {({ isActive }) => {
-                              const [count = 0, aria] = badges[label] || [];
-
-                              return (
-                                <>
-                                  <span
-                                    className={`absolute -left-4 top-1/2 h-7 w-[3px] -translate-y-1/2 rounded-r-full transition-all duration-300 ${
-                                      isActive
-                                        ? "bg-red-500 shadow-[0_0_12px_rgba(239,68,68,.8)]"
-                                        : "bg-transparent"
-                                    }`}
-                                  />
-
-                                  <span
-                                    className={`grid h-8 w-8 shrink-0 place-items-center rounded-[10px] transition-all duration-200 ${
-                                      isActive
-                                        ? "bg-red-500/[0.10] text-red-500"
-                                        : "bg-transparent text-slate-400 group-hover:bg-white group-hover:text-slate-700"
-                                    }`}
-                                  >
-                                    <Icon size={16} strokeWidth={isActive ? 2 : 1.7} />
-                                  </span>
-
-                                  <span className="min-w-0 flex-1 truncate">{label}</span>
-
-                                  <Badge count={count} label={aria} />
-
-                                  {isActive && !count ? (
-                                    <span className="h-1.5 w-1.5 rounded-full bg-red-500 shadow-[0_0_9px_rgba(239,68,68,.75)]" />
-                                  ) : null}
-                                </>
-                              );
-                            }}
-                          </NavLink>
-                        ))}
-                      </div>
-                    </div>
-                  ) : null
-                )}
-
-                {/* SIGN OUT — same as desktop */}
-                <div className="mt-5 border-t border-slate-200/70 pb-4 pt-3">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMobileMenuOpen(false);
-                      logout();
-                    }}
-                    className="group flex h-[44px] w-full items-center gap-3 rounded-[14px] border border-transparent px-3.5 text-[12px] font-medium tracking-[-0.01em] text-slate-500 transition-all duration-300 hover:border-red-200/70 hover:bg-red-50/70 hover:text-slate-900"
-                  >
-                    <span className="grid h-8 w-8 shrink-0 place-items-center rounded-[10px] text-slate-400 transition-all duration-300 group-hover:bg-red-50 group-hover:text-red-500">
-                      <LogOut size={16} strokeWidth={1.7} />
-                    </span>
-                    <span className="flex-1 text-left">Sign out</span>
-                    <span className="text-[13px] text-slate-300 transition-all duration-300 group-hover:translate-x-0.5 group-hover:text-red-500">
-                      →
-                    </span>
-                  </button>
-                </div>
-              </nav>
-            </div>
+          <aside
+            className="fixed inset-y-0 left-0 z-[60] flex w-[276px] flex-col overflow-hidden border-r border-black/[0.08] bg-white text-[#050505] shadow-[24px_0_70px_rgba(5,5,5,0.25)] md:hidden"
+            style={{ animation: "rfmDrawerIn .28s cubic-bezier(.2,.8,.2,1)" }}
+          >
+            <PanelBackdrop />
+            <SidebarPanel
+              sections={sections}
+              badges={badges}
+              onNavigate={() => setMobileMenuOpen(false)}
+              onLogout={() => {
+                setMobileMenuOpen(false);
+                logout();
+              }}
+              name={displayName}
+              role={role}
+              shiftStatus={shift.status}
+            />
           </aside>
         </>
       ) : null}

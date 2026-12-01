@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { addDoc, collection, deleteDoc, deleteField, doc, onSnapshot, serverTimestamp, updateDoc } from "firebase/firestore";
 import {
   AlertCircle, Archive, BriefcaseBusiness, Building2, CalendarCheck, CalendarClock, CheckCircle2, ChevronRight,
-  Clock3, Edit3, FileText, LayoutList, MessageSquare, Plus, RotateCcw, Search, Send, ShieldCheck, Trash2, UserRound, Users, X,
+  Clock3, Edit3, FileText, Hourglass, LayoutList, MessageSquare, Plus, RotateCcw, Search, Send, ShieldCheck, Timer, Trash2, UserRound, Users, X,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { db } from "../firebase/config";
@@ -71,6 +71,84 @@ function formatDate(value) {
   if (value?.toDate) return value.toDate().toLocaleString();
   const [y, m, d] = String(value).split("-").map(Number);
   return y && m && d ? new Date(y, m - 1, d).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : String(value);
+}
+
+/* ---------------------------- time tracking ---------------------------- */
+// Firestore Timestamp → milliseconds (null while a server timestamp is still pending).
+const toMs = (v) => (v?.toMillis ? v.toMillis() : typeof v === "number" ? v : null);
+
+// 93784000 → "1d 2h" (or "1d 2h 3m 4s" for live timers).
+function fmtDur(ms, withSeconds = false) {
+  if (ms == null || Number.isNaN(ms)) return "—";
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const d = Math.floor(total / 86400);
+  const h = Math.floor((total % 86400) / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (withSeconds) return d > 0 ? `${d}d ${h}h ${m}m` : h > 0 ? `${h}h ${m}m ${s}s` : `${m}m ${s}s`;
+  return d > 0 ? `${d}d ${h}h` : h > 0 ? `${h}h ${m}m` : m > 0 ? `${m}m` : "<1m";
+}
+
+const fmtStamp = (ms) =>
+  ms ? new Date(ms).toLocaleString(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "—";
+
+// "YYYY-MM-DD" due date → end of that day (local time) in ms.
+function dueEndMs(value) {
+  const [y, m, d] = String(value || "").split("-").map(Number);
+  return y && m && d ? new Date(y, m - 1, d, 23, 59, 59).getTime() : null;
+}
+
+// Ticks so running timers stay live.
+function useNow(intervalMs = 1000) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), intervalMs);
+    return () => clearInterval(id);
+  }, [intervalMs]);
+  return now;
+}
+
+/* Everything the timers need, from the task's own timestamps:
+   createdAt        → assigned
+   firstSubmittedAt → first ever submission (assigned → submit = "time to submit")
+   rejectedAt       → latest re-assign; re-work runs from here until the next submit
+   reworkMs         → re-work time of earlier completed rounds
+   submittedAt / reviewedAt → latest submit / decision */
+function getTiming(t, now) {
+  const status = statusOf(t);
+  const assignedAt = toMs(t.createdAt);
+  const submittedAt = toMs(t.submittedAt);
+  const rejectedAt = toMs(t.rejectedAt);
+  const reviewedAt = toMs(t.reviewedAt);
+  const revisions = Number(t.revisionCount) || 0;
+  const open = ["TODO", "IN_PROGRESS", "REJECTED"].includes(status);
+  // Older tasks have no firstSubmittedAt: if never re-assigned, the latest submit is the first one.
+  const firstSubmitAt = toMs(t.firstSubmittedAt) ?? (revisions === 0 && submittedAt ? submittedAt : null);
+
+  const toSubmitRunning = !firstSubmitAt && open && revisions === 0 && !!assignedAt;
+  const toSubmitMs = firstSubmitAt && assignedAt ? Math.max(0, firstSubmitAt - assignedAt) : toSubmitRunning ? Math.max(0, now - assignedAt) : null;
+  const due = dueEndMs(t.dueDate);
+  const submitDelta = firstSubmitAt && due ? firstSubmitAt - due : null; // > 0 → submitted late
+  const dueDelta = toSubmitRunning && due ? now - due : null; // > 0 → overdue right now
+
+  const hasRework = revisions > 0 || !!rejectedAt;
+  const prevRework = Number(t.reworkMs) || 0;
+  const reworkRunning = hasRework && open && !!rejectedAt;
+  let segment = 0;
+  if (rejectedAt) {
+    if (reworkRunning) segment = Math.max(0, now - rejectedAt);
+    else if (submittedAt && submittedAt > rejectedAt) segment = submittedAt - rejectedAt;
+  }
+  const resubmittedAt = rejectedAt && submittedAt && submittedAt > rejectedAt ? submittedAt : null;
+
+  const completedAt = status === "APPROVED" ? reviewedAt : null;
+  return {
+    assignedAt, firstSubmitAt, toSubmitMs, toSubmitRunning, due, submitDelta, dueDelta,
+    hasRework, revisions, rejectedAt, resubmittedAt, prevRework, reworkRunning,
+    reworkMs: hasRework ? prevRework + segment : null,
+    completedAt, totalMs: completedAt && assignedAt ? Math.max(0, completedAt - assignedAt) : null,
+    awaitingMs: status === "AWAITING_APPROVAL" && submittedAt ? Math.max(0, now - submittedAt) : null,
+  };
 }
 
 function summarize(list, today) {
@@ -151,7 +229,43 @@ function Alert({ tone, children, onClose }) {
   );
 }
 
-function TaskRow({ task, today, showAssignee, showDepartment, reviewable, onOpen, canManage, onEdit, onDelete }) {
+// Pulsing dot for timers that are running right now.
+function LiveDot() {
+  return (
+    <span className="relative flex h-1.5 w-1.5 shrink-0">
+      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-current opacity-60" />
+      <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-current" />
+    </span>
+  );
+}
+
+// Compact timers shown on every task row.
+function RowTimer({ task, now }) {
+  const t = getTiming(task, now);
+  const chip = "inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-semibold";
+  return (
+    <>
+      {t.reworkRunning ? (
+        <span className={`${chip} bg-red-50 text-red-700`} title="Re-work time since it was re-assigned"><LiveDot /><RotateCcw size={11} />Re-work {fmtDur(t.reworkMs)}</span>
+      ) : t.toSubmitRunning ? (
+        <span className={`${chip} bg-blue-50 text-blue-700`} title="Time since it was assigned"><LiveDot /><Timer size={11} />Running {fmtDur(t.toSubmitMs)}</span>
+      ) : t.toSubmitMs != null ? (
+        <span className={`${chip} bg-slate-100 text-slate-700`} title="Assigned → first submission"><Timer size={11} />Submitted in {fmtDur(t.toSubmitMs)}</span>
+      ) : null}
+      {t.hasRework && !t.reworkRunning && t.reworkMs != null && (
+        <span className={`${chip} bg-red-50 text-red-700`} title="Total time spent re-working"><RotateCcw size={11} />Re-work {fmtDur(t.reworkMs)}</span>
+      )}
+      {t.awaitingMs != null && (
+        <span className={`${chip} bg-amber-50 text-amber-700`} title="Waiting for review"><LiveDot /><Hourglass size={11} />In review {fmtDur(t.awaitingMs)}</span>
+      )}
+      {t.totalMs != null && (
+        <span className={`${chip} bg-emerald-50 text-emerald-700`} title="Assigned → approved"><CheckCircle2 size={11} />Done in {fmtDur(t.totalMs)}</span>
+      )}
+    </>
+  );
+}
+
+function TaskRow({ task, today, now, showAssignee, showDepartment, reviewable, onOpen, canManage, onEdit, onDelete }) {
   const status = statusOf(task);
   const overdue = isOverdue(task, today);
   const tone = { AWAITING_APPROVAL: "bg-amber-50/40 hover:bg-amber-50", REJECTED: "bg-red-50/40 hover:bg-red-50" }[status] || "hover:bg-slate-50";
@@ -172,7 +286,7 @@ function TaskRow({ task, today, showAssignee, showDepartment, reviewable, onOpen
           <PriorityBadge priority={task.priority} />
           {reviewable && <span className="text-xs font-semibold text-amber-700">Needs your review</span>}
         </div>
-        <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
+        <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
           {showAssignee
             ? <span className="font-semibold text-slate-700">Assigned to <span className="font-bold text-slate-900">{task.assignedToName || "Team member"}</span></span>
             : <span className="font-medium">Assigned by {task.createdByName || "your manager"}</span>}
@@ -186,6 +300,7 @@ function TaskRow({ task, today, showAssignee, showDepartment, reviewable, onOpen
           )}
           {task.clientDueDate && <span><CalendarCheck size={12} className="mr-1 inline" />Client {formatDate(task.clientDueDate)}</span>}
           {Number(task.revisionCount) > 0 && <span>Re-assigned #{task.revisionCount}</span>}
+          <RowTimer task={task} now={now} />
         </div>
         {status === "AWAITING_APPROVAL" && task.submissionNote && (
           <p className="mt-2 line-clamp-1 text-xs text-amber-800">
@@ -212,6 +327,108 @@ function TaskRow({ task, today, showAssignee, showDepartment, reviewable, onOpen
       </div>
     )}
     </div>
+  );
+}
+
+/* ------------------------------ time tracking panel ------------------------------ */
+function TimeTracking({ task }) {
+  const now = useNow(1000);
+  const t = getTiming(task, now);
+  const live = t.toSubmitRunning || t.reworkRunning || t.awaitingMs != null;
+  const badge = "inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-bold";
+
+  const events = [
+    ["Assigned", t.assignedAt, "bg-slate-950"],
+    t.firstSubmitAt && ["First submitted", t.firstSubmitAt, "bg-blue-500"],
+    t.rejectedAt && [t.revisions > 1 ? `Re-assigned (latest of ${t.revisions})` : "Re-assigned", t.rejectedAt, "bg-red-500"],
+    t.resubmittedAt && ["Resubmitted", t.resubmittedAt, "bg-amber-500"],
+    t.completedAt && ["Approved · Completed", t.completedAt, "bg-emerald-500"],
+  ].filter((e) => e && e[1]);
+
+  return (
+    <section className="overflow-hidden rounded-2xl border border-slate-200">
+      <div className="flex items-center justify-between gap-3 border-b border-slate-100 bg-slate-50/70 px-4 py-3">
+        <p className="flex items-center gap-2 text-xs font-bold uppercase tracking-[0.14em] text-slate-500"><Timer size={14} />Time tracking</p>
+        {live && <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-600"><LiveDot />Live</span>}
+      </div>
+
+      <div className="grid gap-3 p-4 sm:grid-cols-2">
+        {/* Assigned → first submit */}
+        <div className="rounded-xl border border-blue-100 bg-blue-50/50 p-4">
+          <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-blue-700"><Timer size={12} />{t.toSubmitRunning ? "Time running since assigned" : "Time taken to submit"}</p>
+          <p className="mt-2 text-2xl font-bold tabular-nums tracking-tight text-slate-950">{t.toSubmitMs != null ? fmtDur(t.toSubmitMs, t.toSubmitRunning) : "Not recorded"}</p>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {t.submitDelta != null && (t.submitDelta > 0
+              ? <span className={`${badge} bg-red-100 text-red-700`}>Late by {fmtDur(t.submitDelta)}</span>
+              : <span className={`${badge} bg-emerald-100 text-emerald-700`}>On time</span>)}
+            {t.dueDelta != null && (t.dueDelta > 0
+              ? <span className={`${badge} bg-red-100 text-red-700`}>Overdue by {fmtDur(t.dueDelta)}</span>
+              : <span className={`${badge} bg-slate-200 text-slate-700`}>Due in {fmtDur(-t.dueDelta)}</span>)}
+          </div>
+          <dl className="mt-3 space-y-1 text-xs text-slate-600">
+            <div className="flex justify-between gap-3"><dt>Assigned</dt><dd className="font-semibold text-slate-900">{fmtStamp(t.assignedAt)}</dd></div>
+            <div className="flex justify-between gap-3"><dt>First submitted</dt><dd className="font-semibold text-slate-900">{t.firstSubmitAt ? fmtStamp(t.firstSubmitAt) : "Not yet"}</dd></div>
+            <div className="flex justify-between gap-3"><dt>Task due</dt><dd className="font-semibold text-slate-900">{formatDate(task.dueDate)}</dd></div>
+          </dl>
+        </div>
+
+        {/* Re-assignment / re-work */}
+        {t.hasRework ? (
+          <div className="rounded-xl border border-red-100 bg-red-50/50 p-4">
+            <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-red-700">
+              <RotateCcw size={12} />{t.reworkRunning ? "Re-work running" : "Time taken to re-work"}{t.revisions > 1 ? ` · ${t.revisions} rounds` : ""}
+            </p>
+            <p className="mt-2 text-2xl font-bold tabular-nums tracking-tight text-slate-950">{fmtDur(t.reworkMs, t.reworkRunning)}</p>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              <span className={`${badge} bg-red-100 text-red-700`}>Re-assigned{t.revisions > 0 ? ` ×${t.revisions}` : ""}</span>
+              {t.reworkRunning && <span className={`${badge} bg-amber-100 text-amber-800`}>Waiting for resubmission</span>}
+            </div>
+            <dl className="mt-3 space-y-1 text-xs text-slate-600">
+              <div className="flex justify-between gap-3"><dt>Re-assigned</dt><dd className="font-semibold text-slate-900">{t.rejectedAt ? fmtStamp(t.rejectedAt) : "Not recorded"}</dd></div>
+              <div className="flex justify-between gap-3"><dt>Resubmitted</dt><dd className="font-semibold text-slate-900">{t.resubmittedAt ? fmtStamp(t.resubmittedAt) : t.reworkRunning ? "Not yet" : "—"}</dd></div>
+              {t.prevRework > 0 && <div className="flex justify-between gap-3"><dt>Earlier rounds</dt><dd className="font-semibold text-slate-900">{fmtDur(t.prevRework)}</dd></div>}
+            </dl>
+          </div>
+        ) : (
+          <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4">
+            <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500"><RotateCcw size={12} />Re-assignment</p>
+            <p className="mt-2 text-2xl font-bold tracking-tight text-slate-950">None</p>
+            <p className="mt-2 text-xs leading-5 text-slate-500">
+              {statusOf(task) === "APPROVED" ? "Approved without any re-work." : "Not re-assigned. If the reviewer sends it back, the re-work timer starts here."}
+            </p>
+          </div>
+        )}
+      </div>
+
+      {/* Totals */}
+      <div className="grid grid-cols-3 divide-x divide-slate-100 border-t border-slate-100 bg-slate-50/40 text-center">
+        <div className="px-2 py-3">
+          <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Total to complete</p>
+          <p className="mt-1 text-sm font-bold tabular-nums text-slate-900">{t.totalMs != null ? fmtDur(t.totalMs) : "—"}</p>
+        </div>
+        <div className="px-2 py-3">
+          <p className="flex items-center justify-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400"><Hourglass size={10} />Waiting for review</p>
+          <p className="mt-1 text-sm font-bold tabular-nums text-amber-700">{t.awaitingMs != null ? fmtDur(t.awaitingMs, true) : "—"}</p>
+        </div>
+        <div className="px-2 py-3">
+          <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Re-assigned</p>
+          <p className="mt-1 text-sm font-bold tabular-nums text-slate-900">{t.revisions > 0 ? `${t.revisions}×` : "No"}</p>
+        </div>
+      </div>
+
+      {/* Timeline */}
+      {events.length > 0 && (
+        <ol className="space-y-2.5 border-t border-slate-100 px-4 py-4">
+          {events.map(([label, ms, dot]) => (
+            <li key={label} className="flex items-center gap-3 text-xs">
+              <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${dot}`} />
+              <span className="font-semibold text-slate-800">{label}</span>
+              <span className="ml-auto text-slate-500">{fmtStamp(ms)}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
   );
 }
 
@@ -422,6 +639,9 @@ function TaskDetails({
             </section>
           )}
 
+          {/* Time tracking: assigned → submit, re-assign → re-work */}
+          <TimeTracking task={task} />
+
           <section className="rounded-2xl border border-slate-100">
             <p className="border-b border-slate-100 px-4 py-3 text-xs font-bold uppercase tracking-[0.14em] text-slate-400">Task brief</p>
             <p className="whitespace-pre-wrap px-4 py-4 text-sm leading-6 text-slate-700">{task.description || "No additional instructions were added."}</p>
@@ -571,6 +791,7 @@ export default function Tasks() {
 
   const today = dateKey(0);
   const weekEnd = dateKey(7);
+  const now = useNow(30000); // keeps the row timers moving (the details panel ticks every second)
   const activeView = view || (isDeptManager ? "people" : "list");
   const selected = tasks.find((t) => t.id === selectedId) || null;
   const setFilter = (key, value) => setFilters((f) => ({ ...f, [key]: typeof value === "function" ? value(f[key]) : value }));
@@ -771,10 +992,17 @@ export default function Tasks() {
     if (!canReviewTask(t)) return;
     const note = reviewNote.trim().slice(0, 2000);
     if (decision === "REJECTED" && !note) return setError("Add review notes explaining why the task is re-assigned.");
+
+    // Time tracking: on re-assign, bank the re-work time of the round that just finished
+    // (previous re-assign → this submission) so the next round can start from a fresh rejectedAt.
+    const prevRejectedAt = toMs(t.rejectedAt);
+    const submittedAt = toMs(t.submittedAt);
+    const reworkMs = (Number(t.reworkMs) || 0) + (prevRejectedAt && submittedAt && submittedAt > prevRejectedAt ? submittedAt - prevRejectedAt : 0);
+
     writeTask(t, {
       status: decision, reviewedBy: uid, reviewedByName: String(profile?.name || "Reviewer").slice(0, 120), reviewedAt: serverTimestamp(),
       approvalComment: decision === "APPROVED" ? note || "Approved" : note,
-      ...(decision === "REJECTED" ? { revisionCount: (Number(t.revisionCount) || 0) + 1 } : {}),
+      ...(decision === "REJECTED" ? { revisionCount: (Number(t.revisionCount) || 0) + 1, rejectedAt: serverTimestamp(), reworkMs } : {}),
     }, "Could not save the review.");
   }
 
@@ -824,6 +1052,8 @@ export default function Tasks() {
         status: "AWAITING_APPROVAL", submittedBy: uid, submittedAt: serverTimestamp(), submissionNote: note,
         submittedByName: String(profile?.name || t.assignedToName || "Team member").slice(0, 120),
         approvalComment: "", reviewedBy: "", reviewedByName: "", reviewedAt: null, ...attachment,
+        // Time tracking: the very first submission is stamped once and never changed (rules enforce this).
+        ...(!t.firstSubmittedAt && !t.submittedAt ? { firstSubmittedAt: serverTimestamp() } : {}),
       }, "Could not submit the task for review.");
       if (ok) { setApprovalFile(null); setSubmissionNote(""); setNotice(`"${t.title}" was submitted for review.`); }
       return ok;
@@ -856,7 +1086,7 @@ export default function Tasks() {
     ["APPROVED", "Completed", summary.APPROVED, STATUS.APPROVED.bar],
   ];
   const renderRow = (t, showAssignee, showDepartment) => (
-    <TaskRow key={t.id} task={t} today={today} reviewable={canReviewTask(t)} onOpen={(x) => setSelectedId(x.id)}
+    <TaskRow key={t.id} task={t} today={today} now={now} reviewable={canReviewTask(t)} onOpen={(x) => setSelectedId(x.id)}
       showAssignee={showAssignee} showDepartment={showDepartment}
       canManage={canManageTask(t)} onEdit={openEdit} onDelete={deleteTask} />
   );

@@ -17,7 +17,8 @@ import {
 import { db } from "../firebase/config";
 import { useAuth } from "../context/AuthContext";
 
-const PLAY_TIME = 3 * 60 * 1000;
+const PLAY_MINUTES = 5;
+const PLAY_TIME = PLAY_MINUTES * 60 * 1000;
 const COOLDOWN = 2 * 60 * 60 * 1000;
 
 const games = [
@@ -42,6 +43,13 @@ const games = [
     description: "Run, jump and explore the platform world.",
     path: "/games/platform",
   },
+  {
+    id: "cake",
+    title: "Cake Studio",
+    emoji: "🎂",
+    description: "Bake, frost and decorate cakes to match each order.",
+    path: "/games/cake",
+  },
 ];
 
 const formatTime = (ms) => {
@@ -58,6 +66,7 @@ function Games() {
   const [session, setSession] = useState(null);
   const [now, setNow] = useState(Date.now());
   const [starting, setStarting] = useState(false);
+  const [error, setError] = useState("");
 
   useEffect(() => {
     if (!user?.uid) return;
@@ -65,7 +74,7 @@ function Games() {
     return onSnapshot(
       doc(db, "gameSessions", user.uid),
       (snap) => setSession(snap.exists() ? snap.data() : null),
-      (error) => console.error("Game session:", error)
+      (err) => console.error("Game session:", err)
     );
   }, [user?.uid]);
 
@@ -79,51 +88,44 @@ function Games() {
 
   const playEnd = startedAt + PLAY_TIME;
 
-  const isPlaying =
-    startedAt > 0 &&
-    now < playEnd;
+  const isPlaying = startedAt > 0 && now < playEnd;
 
-  const isCooldown =
-    !isPlaying && unlockAt > now;
+  const isCooldown = !isPlaying && unlockAt > now;
 
-  const remaining =
-    isPlaying ? playEnd - now : 0;
+  const remaining = isPlaying ? playEnd - now : 0;
 
-  const cooldownRemaining =
-    isCooldown ? unlockAt - now : 0;
+  const cooldownRemaining = isCooldown ? unlockAt - now : 0;
 
   const startGame = async (game) => {
     if (starting) return;
 
+    setError("");
+
+    // Session already running: just switch games
     if (isPlaying) {
       navigate(game.path);
       return;
     }
 
     if (isCooldown) return;
-
     if (!user?.uid) return;
 
     setStarting(true);
 
-    /*
-      Navigate immediately.
-      The Snake page will receive the Firestore session
-      once it is created.
-    */
-    navigate(game.path);
-
     try {
+      // Create the session FIRST so every game page finds it on load
       await setDoc(doc(db, "gameSessions", user.uid), {
         uid: user.uid,
         game: game.id,
         startedAt: serverTimestamp(),
-        unlockAt: new Date(
-          Date.now() + PLAY_TIME + COOLDOWN
-        ),
+        unlockAt: new Date(Date.now() + PLAY_TIME + COOLDOWN),
       });
-    } catch (error) {
-      console.error("Unable to create game session:", error);
+
+      // Only navigate once the session exists
+      navigate(game.path);
+    } catch (err) {
+      console.error("Unable to create game session:", err);
+      setError("Could not start the game. Please try again.");
     } finally {
       setStarting(false);
     }
@@ -146,7 +148,7 @@ function Games() {
             </h1>
 
             <p className="mt-2 max-w-xl text-sm text-slate-500">
-              Choose any game. Your three-minute session is shared
+              Choose any game. Your {PLAY_MINUTES}-minute session is shared
               across all games.
             </p>
           </div>
@@ -199,7 +201,7 @@ function Games() {
                     ? formatTime(remaining)
                     : isCooldown
                       ? formatTime(cooldownRemaining)
-                      : "03:00"}
+                      : formatTime(PLAY_TIME)}
                 </p>
               </div>
             </div>
@@ -209,13 +211,20 @@ function Games() {
                 ? "Your gaming session has ended. Games will unlock automatically after the cooldown."
                 : isPlaying
                   ? "Switch between games without resetting your timer."
-                  : "Starting any game begins your three-minute shared session."}
+                  : `Starting any game begins your ${PLAY_MINUTES}-minute shared session.`}
             </p>
           </div>
         </div>
 
+        {/* Error */}
+        {error && (
+          <div className="mb-6 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-600">
+            {error}
+          </div>
+        )}
+
         {/* Games */}
-        <div className="grid gap-4 md:grid-cols-3">
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {games.map((game) => {
             const locked = isCooldown;
 
@@ -260,9 +269,11 @@ function Games() {
                   <span className="text-[10px] font-semibold uppercase tracking-widest text-slate-400">
                     {locked
                       ? "Locked"
-                      : isPlaying
-                        ? "Continue"
-                        : "Play now"}
+                      : starting
+                        ? "Starting..."
+                        : isPlaying
+                          ? "Continue"
+                          : "Play now"}
                   </span>
                 </div>
               </button>
@@ -282,7 +293,7 @@ function Games() {
               <span className="font-semibold text-slate-700">
                 Gaming policy:
               </span>{" "}
-              one shared three-minute session is available. After the
+              one shared {PLAY_MINUTES}-minute session is available. After the
               session ends, gaming is locked for two hours.
             </p>
           </div>

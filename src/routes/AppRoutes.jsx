@@ -37,6 +37,7 @@ import Games from "../pages/Games";
 import Snake from "../pages/Snake";
 import Memory from "../pages/Memory";
 import PlatformAdventure from "../pages/PlatformAdventure";
+import CakeGame from "../pages/cakegame";
 
 import ProtectedRoute from "./ProtectedRoute";
 import AppLayout from "../components/layout/AppLayout";
@@ -427,6 +428,18 @@ function AppRoutes() {
             <ProtectedRoute>
               <AppLayout>
                 <PlatformAdventure />
+              </AppLayout>
+            </ProtectedRoute>
+          }
+        />
+
+        {/* Cake Game */}
+        <Route
+          path="/games/cake"
+          element={
+            <ProtectedRoute>
+              <AppLayout>
+                <CakeGame />
               </AppLayout>
             </ProtectedRoute>
           }

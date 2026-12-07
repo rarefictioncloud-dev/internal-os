@@ -5,11 +5,17 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
-    "postbuild": "shx cp dist/index.html dist/404.html",
+
+    "build": "vite build && shx cp dist/index.html dist/404.html",
+
+    "build:github": "vite build --mode github && shx cp dist/index.html dist/404.html",
+
     "lint": "oxlint",
+
     "preview": "vite preview",
-    "predeploy": "npm run build",
+
+    "predeploy": "npm run build:github",
+
     "deploy": "gh-pages -d dist"
   },
   "dependencies": {

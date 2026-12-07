@@ -1,0 +1,15 @@
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteBase /
+
+    # Do not rewrite the actual index file
+    RewriteRule ^index\.html$ - [L]
+
+    # If the requested file or directory exists, serve it normally
+    RewriteCond %{REQUEST_FILENAME} -f [OR]
+    RewriteCond %{REQUEST_FILENAME} -d
+    RewriteRule ^ - [L]
+
+    # Redirect all other routes to React
+    RewriteRule ^ index.html [L]
+</IfModule>

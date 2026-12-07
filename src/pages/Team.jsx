@@ -12,12 +12,9 @@ const TEAM_DELETED_IDS_KEY = "rfm-team-ui-deleted-ids";
 
 // UI-only exclusion requested for the profiles shown in the supplied screenshots.
 // This does not delete, disable, or modify their Firebase records.
-const HIDDEN_TEAM_MEMBERS = new Set([
-  "adityaporus123@gmail.com",
-  "advaitkasturi20@gmail.com",
-  "advaitkasturi2005@gmail.com",
-  "23831a0581@gniindia.org",
-]);
+// Add lowercase emails here to hide them from the Team view (empty = nobody hidden).
+const HIDDEN_TEAM_MEMBERS = new Set();
+
 const ROLE_LABELS = { EMPLOYEE: "Employee", MANAGER: "Manager", LEAD: "Team Lead", HR: "Human Resources", COO: "Chief Operating Officer" };
 const input = "w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-slate-400";
 
@@ -36,6 +33,7 @@ const emptyForm = (access) => ({
   fullName: "", email: "", designation: "", uid: "",
   role: access?.roles[0] || "EMPLOYEE",
   department: access?.scoped ? access.depts[0] : "",
+  secondaryDepartment: "",
 });
 
 function validate(form, access, members) {
@@ -44,6 +42,10 @@ function validate(form, access, members) {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) return "Enter a valid email address.";
   if (!access.roles.includes(form.role)) return "You are not allowed to assign this role.";
   if (!access.depts.includes(form.department)) return "Select a valid department.";
+  if (form.secondaryDepartment) {
+    if (!access.depts.includes(form.secondaryDepartment)) return "Select a valid second department.";
+    if (form.secondaryDepartment === form.department) return "The second department must be different from the primary department.";
+  }
   if (!form.designation.trim()) return "Designation is required.";
   if (uid.length !== UID_LENGTH || !/^[A-Za-z0-9_-]+$/.test(uid))
     return `Firebase UID must be exactly ${UID_LENGTH} letters, numbers, hyphens or underscores.`;
@@ -67,7 +69,7 @@ export default function Team() {
   const [form, setForm] = useState(emptyForm(access));
   const [editId, setEditId] = useState(null);
   const [edit, setEdit] = useState({
-    name: "", email: "", role: "", department: "", designation: ""
+    name: "", email: "", role: "", department: "", secondaryDepartment: "", designation: ""
   });
   const [deleteTarget, setDeleteTarget] = useState(null);
 
@@ -167,7 +169,7 @@ export default function Team() {
   const visibleMembers = useMemo(() => {
     const term = search.trim().toLowerCase();
     return !term ? activeMembers : activeMembers.filter((m) =>
-      [m.name, m.email, m.role, m.department, m.designation].some((v) => String(v || "").toLowerCase().includes(term)));
+      [m.name, m.email, m.role, m.department, m.secondaryDepartment, m.designation].some((v) => String(v || "").toLowerCase().includes(term)));
   }, [activeMembers, search]);
 
   const isExecutive = ["CEO", "COO"].includes(profile?.role);
@@ -184,7 +186,16 @@ export default function Team() {
 
   function openCreate() { setForm(emptyForm(access)); flash(""); setModalOpen(true); }
   function closeCreate() { if (!saving) { setModalOpen(false); setError(""); } }
-  function handleChange(e) { setForm((f) => ({ ...f, [e.target.name]: e.target.value })); setError(""); }
+  function handleChange(e) {
+    const { name, value } = e.target;
+    setForm((f) => {
+      const next = { ...f, [name]: value };
+      // The second department can never equal the primary one.
+      if (name === "department" && next.secondaryDepartment === value) next.secondaryDepartment = "";
+      return next;
+    });
+    setError("");
+  }
 
   async function handleSubmit(event) {
     event.preventDefault();
@@ -194,7 +205,8 @@ export default function Team() {
     const uid = form.uid.trim();
     const data = {
       uid, name: form.fullName.trim(), email: form.email.trim().toLowerCase(), role: form.role,
-      department: form.department, designation: form.designation.trim(), isActive: true,
+      department: form.department, secondaryDepartment: form.secondaryDepartment || "",
+      designation: form.designation.trim(), isActive: true,
     };
     try {
       setSaving(true);
@@ -227,6 +239,9 @@ export default function Team() {
       email: m.email || "",
       role: m.role || "EMPLOYEE",
       department: access.depts.includes(m.department) ? m.department : "",
+      secondaryDepartment: access.depts.includes(m.secondaryDepartment) && m.secondaryDepartment !== m.department
+        ? m.secondaryDepartment
+        : "",
       designation: m.designation || "",
     });
     flash("");
@@ -241,11 +256,14 @@ export default function Team() {
     const name = edit.name.trim();
     const email = edit.email.trim().toLowerCase();
     const designation = edit.designation.trim();
+    const secondaryDepartment = edit.secondaryDepartment || "";
 
     if (full && name.length < 2) return flash("Full name is required.");
     if (full && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return flash("Enter a valid email address.");
     if (full && !access.roles.includes(edit.role)) return flash("You are not allowed to assign this role.");
     if (!access.depts.includes(edit.department) || !designation) return flash("Choose a department and enter a designation.");
+    if (secondaryDepartment && !access.depts.includes(secondaryDepartment)) return flash("Select a valid second department.");
+    if (secondaryDepartment && secondaryDepartment === edit.department) return flash("The second department must be different from the primary department.");
 
     try {
       setSaving(true);
@@ -258,11 +276,13 @@ export default function Team() {
             email,
             role: edit.role,
             department: edit.department,
+            secondaryDepartment,
             designation,
             updatedAt: serverTimestamp(),
           }
         : {
             department: edit.department,
+            secondaryDepartment,
             designation,
             updatedAt: serverTimestamp(),
           };
@@ -503,6 +523,11 @@ export default function Team() {
                           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
                             <span>{m.designation || "No designation"}</span>
                             {m.department && <><span className="text-slate-300">·</span><span>{m.department}</span></>}
+                            {m.department && m.secondaryDepartment && m.secondaryDepartment !== m.department && (
+                              <span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                                + {m.secondaryDepartment}
+                              </span>
+                            )}
                             {m.department && !DEPARTMENTS.includes(m.department) && <span className="font-medium text-amber-600">Legacy</span>}
                           </div>
                           <div className="mt-2 flex min-w-0 items-center gap-1.5 text-xs text-slate-400">
@@ -642,7 +667,13 @@ export default function Team() {
                       </span>
                       <select
                         value={edit.department}
-                        onChange={(e) => setEdit((x) => ({ ...x, department: e.target.value }))}
+                        onChange={(e) =>
+                          setEdit((x) => ({
+                            ...x,
+                            department: e.target.value,
+                            secondaryDepartment: x.secondaryDepartment === e.target.value ? "" : x.secondaryDepartment,
+                          }))
+                        }
                         className={input}
                       >
                         <option value="">Select department</option>
@@ -661,6 +692,20 @@ export default function Team() {
                         className={input}
                         placeholder="Designation"
                       />
+                    </label>
+
+                    <label>
+                      <span className="mb-2 block text-[10px] font-bold uppercase tracking-[0.14em] text-slate-400">
+                        Second department (optional)
+                      </span>
+                      <select
+                        value={edit.secondaryDepartment}
+                        onChange={(e) => setEdit((x) => ({ ...x, secondaryDepartment: e.target.value }))}
+                        className={input}
+                      >
+                        <option value="">None</option>
+                        {access.depts.filter((d) => d !== edit.department).map((d) => <option key={d}>{d}</option>)}
+                      </select>
                     </label>
 
                     {full && (
@@ -807,6 +852,14 @@ export default function Team() {
                     <span className="mb-1.5 block text-sm font-medium text-slate-700">Designation <span className="text-red-500">*</span></span>
                     <input name="designation" value={form.designation} onChange={handleChange} maxLength={80}
                       placeholder="e.g. Video Editor" className={input} />
+                  </label>
+
+                  <label>
+                    <span className="mb-1.5 block text-sm font-medium text-slate-700">Second department <span className="text-xs font-normal text-slate-400">(optional)</span></span>
+                    <select name="secondaryDepartment" value={form.secondaryDepartment} onChange={handleChange} className={input}>
+                      <option value="">None</option>
+                      {access.depts.filter((d) => d !== form.department).map((d) => <option key={d}>{d}</option>)}
+                    </select>
                   </label>
 
                   <label className="sm:col-span-2">

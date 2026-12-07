@@ -1,42 +1,39 @@
-import { useEffect, useMemo, useState } from "react";
-import { getAuth, onAuthStateChanged } from "firebase/auth";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { CalendarDays, Check, Loader2, ListChecks, Users } from "lucide-react";
 import {
-  getFirestore,
   collection,
   doc,
   onSnapshot,
   query,
-  where,
+  serverTimestamp,
   setDoc,
   updateDoc,
-  serverTimestamp,
+  where,
 } from "firebase/firestore";
+import { auth, db } from "../firebase/config";
+import { useAuth } from "../context/AuthContext";
 
 /*
- * DAILY TRACKER
+ * DAILY TRACKER  (route: /tracker)
  *
  * Collection : dailyTracker
  * Document ID: {uid}_{YYYY-MM-DD}   (one entry per person per day)
  *
- * Who sees what (also enforced in firestore.rules):
- *   - Everyone            : writes + reads their own entry
- *   - MANAGER             : also reads every entry of their own department
- *   - CEO / COO / HR      : read every entry in the company
+ *   Everyone          -> writes + reads their own entry
+ *   MANAGER           -> also reads their own department's entries
+ *   CEO / COO / HR    -> read every entry in the company
  *
- * This file is self-contained: it uses the default Firebase app that your
- * project already initialises (getAuth / getFirestore), so no import path
- * needs changing.
+ * Changing the date shows what everyone wrote on that day.
+ *
+ * Place this file at src/pages/Tracker.jsx. If your pages live somewhere
+ * else, only the two import paths above need adjusting.
  */
-
-const db = getFirestore();
-const auth = getAuth();
 
 const MAX_LEN = 10000;
 const ADMIN_ROLES = ["CEO", "COO", "HR"];
 
 const pad = (n) => String(n).padStart(2, "0");
-const toDateKey = (d) =>
-  `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const toDateKey = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
 const prettyDate = (key) => {
   const [y, m, d] = key.split("-").map(Number);
@@ -49,71 +46,78 @@ const prettyDate = (key) => {
 };
 
 const timeOf = (ts) =>
-  ts && ts.toDate
+  ts && typeof ts.toDate === "function"
     ? ts.toDate().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
     : "";
 
+const sentenceCase = (s) => {
+  const lower = String(s || "").toLowerCase();
+  return lower.charAt(0).toUpperCase() + lower.slice(1);
+};
+
+const card =
+  "rounded-[22px] border border-black/[0.08] bg-white shadow-[0_14px_32px_-22px_rgba(5,5,5,.35)]";
+
 export default function Tracker() {
-  const [uid, setUid] = useState(auth.currentUser?.uid || null);
-  const [profile, setProfile] = useState(null);
-  const [dateKey, setDateKey] = useState(toDateKey(new Date()));
+  const { profile, user } = useAuth();
+  const uid = user?.uid || auth.currentUser?.uid || "";
 
-  const [myDoc, setMyDoc] = useState(undefined); // undefined = loading, null = none
-  const [text, setText] = useState("");
-  const [dirty, setDirty] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
-
-  const [entries, setEntries] = useState([]);
-  const [members, setMembers] = useState([]);
-  const [deptFilter, setDeptFilter] = useState("ALL");
-
-  const todayKey = toDateKey(new Date());
-  const isToday = dateKey === todayKey;
-
-  /* ---------- auth + profile ---------- */
-  useEffect(() => onAuthStateChanged(auth, (u) => setUid(u ? u.uid : null)), []);
-
-  useEffect(() => {
-    if (!uid) return;
-    return onSnapshot(doc(db, "users", uid), (snap) =>
-      setProfile(snap.exists() ? snap.data() : null)
-    );
-  }, [uid]);
-
-  const role = profile?.role;
-  const department = profile?.department || "";
+  const role = String(profile?.role || "").trim().toUpperCase();
+  const department = String(profile?.department || "").trim();
   const isAdmin = ADMIN_ROLES.includes(role);
   const isManager = role === "MANAGER" && department.length > 0;
   const canSeeOthers = isAdmin || isManager;
 
+  const todayKey = toDateKey(new Date());
+  const [dateKey, setDateKey] = useState(todayKey);
+  const isToday = dateKey === todayKey;
+
+  const [myDoc, setMyDoc] = useState(undefined); // undefined = loading, null = no entry yet
+  const [text, setText] = useState("");
+  const [dirty, setDirty] = useState(false);
+  const dirtyRef = useRef(false);
+  const [saving, setSaving] = useState(false);
+  const [justSaved, setJustSaved] = useState(false);
+  const [error, setError] = useState("");
+
+  const [entries, setEntries] = useState([]);
+  const [deptFilter, setDeptFilter] = useState("ALL");
+
+  const markDirty = (v) => {
+    dirtyRef.current = v;
+    setDirty(v);
+  };
+
   /* ---------- my own entry for the selected day ---------- */
   useEffect(() => {
-    if (!uid) return;
+    if (!uid) return undefined;
     setMyDoc(undefined);
-    setDirty(false);
     setError("");
+    markDirty(false);
     return onSnapshot(
       doc(db, "dailyTracker", `${uid}_${dateKey}`),
       (snap) => {
         if (snap.exists()) {
           setMyDoc(snap.data());
-          setText((prev) => (dirty ? prev : snap.data().text || ""));
+          if (!dirtyRef.current) setText(snap.data().text || "");
         } else {
           setMyDoc(null);
-          setText("");
+          if (!dirtyRef.current) setText("");
         }
       },
-      (e) => setError(e.message)
+      (e) => {
+        if (e?.code !== "permission-denied") console.error("Tracker listener error:", e);
+        setError("Could not load your entry.");
+        setMyDoc(null);
+      }
     );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [uid, dateKey]);
 
-  /* ---------- team entries (manager = own dept, admins = everyone) ---------- */
+  /* ---------- team entries: manager = own department, admins = everyone ---------- */
   useEffect(() => {
-    if (!uid || !profile || !canSeeOthers) {
+    if (!uid || !canSeeOthers) {
       setEntries([]);
-      return;
+      return undefined;
     }
     const q = isAdmin
       ? query(collection(db, "dailyTracker"), where("date", "==", dateKey))
@@ -125,34 +129,16 @@ export default function Tracker() {
     return onSnapshot(
       q,
       (snap) => setEntries(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
-      (e) => setError(e.message)
+      (e) => {
+        if (e?.code !== "permission-denied") console.error("Tracker team listener error:", e);
+        setEntries([]);
+      }
     );
-  }, [uid, profile, canSeeOthers, isAdmin, department, dateKey]);
-
-  /* ---------- team members (to show who has not written yet) ---------- */
-  useEffect(() => {
-    if (!uid || !profile || !canSeeOthers) {
-      setMembers([]);
-      return;
-    }
-    const q = isAdmin
-      ? collection(db, "users")
-      : query(collection(db, "users"), where("department", "==", department));
-    return onSnapshot(
-      q,
-      (snap) =>
-        setMembers(
-          snap.docs
-            .map((d) => ({ id: d.id, ...d.data() }))
-            .filter((u) => u.isActive === true && u.role !== "CEO")
-        ),
-      () => {}
-    );
-  }, [uid, profile, canSeeOthers, isAdmin, department]);
+  }, [uid, canSeeOthers, isAdmin, department, dateKey]);
 
   /* ---------- save ---------- */
   const save = async () => {
-    if (!uid || !profile || !isToday) return;
+    if (!uid || !profile || !isToday || saving) return;
     const value = text.trim();
     if (!value) {
       setError("Write something before saving.");
@@ -171,7 +157,7 @@ export default function Tracker() {
       } else {
         await setDoc(ref, {
           userId: uid,
-          userName: profile.name || "",
+          userName: profile.name || user?.displayName || "Team member",
           role: profile.role,
           department: profile.department || "",
           date: dateKey,
@@ -180,23 +166,21 @@ export default function Tracker() {
           updatedAt: serverTimestamp(),
         });
       }
-      setDirty(false);
+      markDirty(false);
+      setJustSaved(true);
+      window.setTimeout(() => setJustSaved(false), 2000);
     } catch (e) {
-      setError(e.message || "Could not save. Try again.");
+      console.error("Tracker save error:", e);
+      setError("Could not save. Please try again.");
     } finally {
       setSaving(false);
     }
   };
 
-  /* ---------- derived lists for the team view ---------- */
+  /* ---------- derived lists ---------- */
   const departments = useMemo(
-    () =>
-      Array.from(
-        new Set([...entries.map((e) => e.department), ...members.map((m) => m.department)])
-      )
-        .filter(Boolean)
-        .sort(),
-    [entries, members]
+    () => Array.from(new Set(entries.map((e) => e.department))).filter(Boolean).sort(),
+    [entries]
   );
 
   const visibleEntries = useMemo(
@@ -204,98 +188,126 @@ export default function Tracker() {
       entries
         .filter((e) => e.userId !== uid)
         .filter((e) => deptFilter === "ALL" || e.department === deptFilter)
-        .sort((a, b) => (a.userName || "").localeCompare(b.userName || "")),
+        .sort((a, b) => String(a.userName || "").localeCompare(String(b.userName || ""))),
     [entries, uid, deptFilter]
   );
 
-  const notWritten = useMemo(() => {
-    const done = new Set(entries.map((e) => e.userId));
-    return members
-      .filter((m) => m.id !== uid && !done.has(m.id))
-      .filter((m) => deptFilter === "ALL" || m.department === deptFilter)
-      .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
-  }, [entries, members, uid, deptFilter]);
-
-  if (!uid || profile === null && !auth.currentUser) {
-    return <div className="dt-wrap">Please sign in.</div>;
+  if (!profile) {
+    return (
+      <div className="grid min-h-[40vh] place-items-center text-sm text-black/50">
+        <Loader2 className="animate-spin" size={20} />
+      </div>
+    );
   }
-  if (!profile) return <div className="dt-wrap">Loading…</div>;
 
   return (
-    <div className="dt-wrap">
-      <style>{css}</style>
-
-      <div className="dt-head">
+    <div className="mx-auto w-full max-w-5xl px-4 pb-16 pt-6 sm:px-6">
+      {/* HEADER */}
+      <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div>
-          <div className="dt-eyebrow">RFM / DAILY TRACKER</div>
-          <h1 className="dt-title">Daily Tracker</h1>
-          <p className="dt-sub">{prettyDate(dateKey)}</p>
+          <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-black/40">
+            RFM / Daily tracker
+          </p>
+          <h1 className="mt-1 text-[30px] font-bold tracking-[-0.02em] text-[#050505]">
+            Daily Tracker
+          </h1>
+          <p className="mt-0.5 text-sm text-black/50">{prettyDate(dateKey)}</p>
         </div>
-        <input
-          type="date"
-          className="dt-date"
-          value={dateKey}
-          max={todayKey}
-          onChange={(e) => e.target.value && setDateKey(e.target.value)}
-        />
+
+        <label className="flex items-center gap-2 rounded-[14px] border border-black/[0.08] bg-white px-3 py-2 text-sm shadow-sm">
+          <CalendarDays size={16} className="text-red-500" />
+          <input
+            type="date"
+            value={dateKey}
+            max={todayKey}
+            onChange={(e) => e.target.value && setDateKey(e.target.value)}
+            className="bg-transparent text-[13px] font-medium text-[#050505] outline-none"
+          />
+        </label>
       </div>
 
-      {/* ---------------- my box ---------------- */}
-      <section className="dt-card">
-        <div className="dt-card-top">
-          <h2>My tasks {isToday ? "today" : `on ${dateKey}`}</h2>
-          <span className="dt-meta">
+      {/* MY BOX */}
+      <section className={`${card} p-5`}>
+        <div className="mb-3 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <span className="grid h-9 w-9 place-items-center rounded-[12px] bg-[#050505] text-red-500">
+              <ListChecks size={17} />
+            </span>
+            <h2 className="text-[15px] font-semibold text-[#050505]">
+              My tasks {isToday ? "today" : `on ${dateKey}`}
+            </h2>
+          </div>
+          <span className="text-xs text-black/45">
             {myDoc?.updatedAt
               ? `Last saved ${timeOf(myDoc.updatedAt)}`
               : isToday
               ? "Not saved yet"
-              : "No entry"}
+              : "No entry for this day"}
           </span>
         </div>
 
         <textarea
-          className="dt-text"
           value={text}
           disabled={!isToday || myDoc === undefined}
           maxLength={MAX_LEN}
+          onChange={(e) => {
+            setText(e.target.value);
+            markDirty(true);
+            setJustSaved(false);
+          }}
+          onKeyDown={(e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key === "Enter") save();
+          }}
           placeholder={
             isToday
               ? "Write everything you worked on today…\n• Edited reel for client A\n• Call with client B"
               : "Past entries are read-only."
           }
-          onChange={(e) => {
-            setText(e.target.value);
-            setDirty(true);
-          }}
-          onKeyDown={(e) => {
-            if ((e.ctrlKey || e.metaKey) && e.key === "Enter") save();
-          }}
+          className="min-h-[240px] w-full resize-y rounded-[16px] border border-black/[0.1] bg-[#fafaf8] p-4 text-[14.5px] leading-relaxed text-[#050505] outline-none transition placeholder:text-black/30 focus:border-red-500 focus:bg-white disabled:cursor-not-allowed disabled:opacity-70"
         />
 
-        <div className="dt-actions">
-          <span className="dt-meta">
+        <div className="mt-3 flex items-center justify-between gap-3">
+          <span className="text-xs text-black/45">
             {text.length}/{MAX_LEN}
             {dirty ? " · unsaved changes" : ""}
           </span>
           {isToday && (
-            <button className="dt-btn" onClick={save} disabled={saving || !dirty}>
-              {saving ? "Saving…" : myDoc ? "Update" : "Save"}
+            <button
+              type="button"
+              onClick={save}
+              disabled={saving || !dirty}
+              className="inline-flex h-10 items-center gap-2 rounded-[12px] bg-[#050505] px-5 text-[13px] font-semibold text-white shadow-[0_10px_20px_-10px_rgba(5,5,5,.6)] transition hover:bg-black/85 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {saving ? (
+                <Loader2 size={15} className="animate-spin" />
+              ) : justSaved ? (
+                <Check size={15} />
+              ) : null}
+              {saving ? "Saving…" : justSaved ? "Saved" : myDoc ? "Update" : "Save"}
             </button>
           )}
         </div>
-        {error && <div className="dt-error">{error}</div>}
+        {error && <p className="mt-3 text-[13px] text-red-600">{error}</p>}
       </section>
 
-      {/* ---------------- team view (manager / CEO / COO / HR) ---------------- */}
+      {/* TEAM VIEW — manager / CEO / COO / HR */}
       {canSeeOthers && (
-        <section className="dt-team">
-          <div className="dt-card-top">
-            <h2>{isAdmin ? "Company tracker" : `${department} team`}</h2>
+        <section className="mt-10">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <span className="grid h-9 w-9 place-items-center rounded-[12px] bg-red-50 text-red-600">
+                <Users size={17} />
+              </span>
+              <h2 className="text-[15px] font-semibold text-[#050505]">
+                {isAdmin ? "Company tracker" : `${department} team`}
+              </h2>
+            </div>
+
             {isAdmin && (
               <select
-                className="dt-date"
                 value={deptFilter}
                 onChange={(e) => setDeptFilter(e.target.value)}
+                className="rounded-[12px] border border-black/[0.08] bg-white px-3 py-2 text-[13px] font-medium text-[#050505] outline-none"
               >
                 <option value="ALL">All departments</option>
                 {departments.map((d) => (
@@ -307,39 +319,33 @@ export default function Tracker() {
             )}
           </div>
 
-          {visibleEntries.length === 0 && (
-            <div className="dt-empty">No one has written anything for this day yet.</div>
-          )}
-
-          <div className="dt-grid">
-            {visibleEntries.map((e) => (
-              <article key={e.id} className="dt-entry">
-                <header>
-                  <div className="dt-avatar">{(e.userName || "?").charAt(0)}</div>
-                  <div>
-                    <strong>{e.userName}</strong>
-                    <div className="dt-meta">
-                      {e.department} · {e.role}
+          {visibleEntries.length === 0 ? (
+            <div className="rounded-[18px] border border-dashed border-black/15 p-8 text-center text-sm text-black/45">
+              No one has written anything for this day yet.
+            </div>
+          ) : (
+            <div className="grid gap-4 sm:grid-cols-2">
+              {visibleEntries.map((e) => (
+                <article key={e.id} className={`${card} p-4`}>
+                  <header className="mb-3 flex items-center gap-3">
+                    <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-black/[0.05] text-sm font-bold text-[#050505]">
+                      {String(e.userName || "?").charAt(0).toUpperCase()}
+                    </span>
+                    <div className="min-w-0 flex-1 leading-tight">
+                      <p className="truncate text-[13.5px] font-semibold text-[#050505]">
+                        {e.userName}
+                      </p>
+                      <p className="truncate text-[11.5px] text-black/45">
+                        {e.department} · {sentenceCase(e.role)}
+                      </p>
                     </div>
-                  </div>
-                  <span className="dt-meta dt-right">{timeOf(e.updatedAt)}</span>
-                </header>
-                <p className="dt-body">{e.text}</p>
-              </article>
-            ))}
-          </div>
-
-          {notWritten.length > 0 && (
-            <div className="dt-pending">
-              <div className="dt-meta">NOT WRITTEN YET ({notWritten.length})</div>
-              <div className="dt-chips">
-                {notWritten.map((m) => (
-                  <span key={m.id} className="dt-chip">
-                    {m.name}
-                    {isAdmin && m.department ? ` · ${m.department}` : ""}
-                  </span>
-                ))}
-              </div>
+                    <span className="text-[11px] text-black/40">{timeOf(e.updatedAt)}</span>
+                  </header>
+                  <p className="whitespace-pre-wrap break-words text-[13.5px] leading-relaxed text-black/80">
+                    {e.text}
+                  </p>
+                </article>
+              ))}
             </div>
           )}
         </section>
@@ -347,35 +353,3 @@ export default function Tracker() {
     </div>
   );
 }
-
-const css = `
-.dt-wrap{max-width:980px;margin:0 auto;padding:28px 24px 60px;font-family:inherit;color:#0b0b14}
-.dt-head{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;flex-wrap:wrap;margin-bottom:20px}
-.dt-eyebrow{font-size:10px;letter-spacing:.2em;color:#6b7280;font-weight:700}
-.dt-title{font-size:34px;margin:4px 0 2px;font-weight:700}
-.dt-sub{margin:0;color:#6b7280;font-size:14px}
-.dt-date{border:1px solid #e5e7eb;background:#fff;border-radius:10px;padding:9px 12px;font:inherit;font-size:14px}
-.dt-card,.dt-entry{background:#fff;border:1px solid #e9e9ef;border-radius:16px;box-shadow:0 1px 2px rgba(0,0,0,.03)}
-.dt-card{padding:20px}
-.dt-card-top{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}
-.dt-card-top h2{font-size:16px;margin:0;font-weight:700}
-.dt-meta{font-size:12px;color:#6b7280}
-.dt-text{width:100%;min-height:220px;resize:vertical;box-sizing:border-box;border:1px solid #e5e7eb;border-radius:12px;padding:14px;font:inherit;font-size:15px;line-height:1.55;background:#fafafa;outline:none}
-.dt-text:focus{border-color:#e11d2e;background:#fff}
-.dt-text:disabled{opacity:.75;cursor:not-allowed}
-.dt-actions{display:flex;justify-content:space-between;align-items:center;margin-top:12px}
-.dt-btn{background:#0b0b14;color:#fff;border:0;border-radius:10px;padding:10px 22px;font:inherit;font-weight:600;font-size:14px;cursor:pointer}
-.dt-btn:disabled{opacity:.4;cursor:not-allowed}
-.dt-error{margin-top:10px;color:#b91c1c;font-size:13px}
-.dt-team{margin-top:36px}
-.dt-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
-.dt-entry{padding:16px}
-.dt-entry header{display:flex;gap:10px;align-items:center;margin-bottom:10px}
-.dt-avatar{width:34px;height:34px;border-radius:50%;background:#f3f4f6;display:grid;place-items:center;font-weight:700}
-.dt-right{margin-left:auto}
-.dt-body{margin:0;white-space:pre-wrap;word-break:break-word;font-size:14px;line-height:1.55}
-.dt-empty{padding:28px;text-align:center;color:#6b7280;border:1px dashed #e5e7eb;border-radius:14px}
-.dt-pending{margin-top:20px}
-.dt-chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
-.dt-chip{background:#fff;border:1px solid #e5e7eb;border-radius:999px;padding:5px 12px;font-size:12px}
-`;

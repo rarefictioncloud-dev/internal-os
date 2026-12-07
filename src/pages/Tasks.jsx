@@ -12,7 +12,13 @@ import { DEPARTMENTS, useScopedTasks } from "../hooks/useScopedTasks";
    CEO / COO / HR → see all tasks; assign, edit, delete, approve
    LEAD           → see all tasks (view only)
    MANAGER        → own department: assign, edit, delete, approve
-   Everyone else  → only tasks assigned to them: start, pause, submit */
+   Everyone else  → only tasks assigned to them: start, pause, resume, complete & submit
+
+   WORK TIMER (assignee only)
+   Start  → status IN_PROGRESS, runStartedAt = server time, startedAt stamped once
+   Pause  → workedMs += (now − runStartedAt), runStartedAt = null, pausedAt = server time  (clock stops)
+   Resume → runStartedAt = server time, pausedMs += (now − pausedAt)
+   Complete & submit → the running segment is banked into workedMs, then the task goes to review. */
 const ADMIN_ROLES = ["CEO", "COO", "HR"];
 const ATTACHMENT_KEYS = ["attachmentUrl", "attachmentPublicId", "attachmentName", "attachmentBytes", "attachmentFormat", "attachmentResourceType"];
 
@@ -57,8 +63,8 @@ const deptKey = (t) => (DEPARTMENTS.includes(t.department) ? t.department : LEGA
 const personName = (m) => m?.name || m?.email || "Team member";
 const initials = (n) => String(n || "?").split(" ").filter(Boolean).slice(0, 2).map((p) => p[0].toUpperCase()).join("");
 const isOverdue = (t, today) => !!t.dueDate && t.dueDate < today && statusOf(t) !== "APPROVED";
-// In progress, started at least once, but the timer is stopped.
-const isPausedTask = (t) => statusOf(t) === "IN_PROGRESS" && !t?.runningSince && !!t?.startedAt;
+// A person belongs to a department as primary OR second department (mirrors userInDepartment() in the rules).
+const inDept = (u, department) => !!department && (u?.department === department || u?.secondaryDepartment === department);
 const friendlyError = (e, fallback) =>
   e?.code === "permission-denied" ? "Firestore blocked this action — your role does not allow it for this task." : e?.message || fallback;
 
@@ -110,16 +116,15 @@ function useNow(intervalMs = 1000) {
   return now;
 }
 
-/* Everything the timers need, from the task's own fields:
-   createdAt        → assigned time
-   startedAt        → first time the assignee pressed "Start task" (written once)
-   runningSince     → set while the work timer is running, null while paused / stopped
-   activeMs         → working time already banked (every finished running stretch)
-   pausedAt         → when the timer was last paused
-   → working time = activeMs + (now − runningSince)  — it stops while paused.
-   firstSubmittedAt → first ever submission
-   rejectedAt       → latest re-assign; reworkBaseMs = activeMs at that moment, so
-                      re-work time = working time after the re-assign (pauses excluded)
+/* Everything the timers need, from the task's own timestamps:
+   createdAt        → assigned
+   startedAt        → first time the assignee pressed Start
+   runStartedAt     → start of the CURRENT running segment (null = paused / not running)
+   workedMs         → work time of all finished segments (banked on pause / submit)
+   pausedAt         → when the current pause began (null while running)
+   pausedMs         → total time spent paused in earlier pauses
+   firstSubmittedAt → first ever submission (assigned → submit = "time to submit")
+   rejectedAt       → latest re-assign; re-work runs from here until the next submit
    reworkMs         → re-work time of earlier completed rounds
    submittedAt / reviewedAt → latest submit / decision */
 function getTiming(t, now) {
@@ -133,41 +138,40 @@ function getTiming(t, now) {
   // Older tasks have no firstSubmittedAt: if never re-assigned, the latest submit is the first one.
   const firstSubmitAt = toMs(t.firstSubmittedAt) ?? (revisions === 0 && submittedAt ? submittedAt : null);
 
-  // Working timer (stops while paused).
-  const startedAt = toMs(t.startedAt);
-  const pausedAt = toMs(t.pausedAt);
-  const runningSince = toMs(t.runningSince);
-  const banked = Number(t.activeMs) || 0;
-  const workRunning = status === "IN_PROGRESS" && !!t.runningSince;
-  const workPaused = isPausedTask(t);
-  const workMs = banked + (workRunning && runningSince ? Math.max(0, now - runningSince) : 0);
-  const workStarted = !!t.startedAt || banked > 0;
-
-  const assignedToSubmitMs = firstSubmitAt && assignedAt ? Math.max(0, firstSubmitAt - assignedAt) : null;
+  const toSubmitRunning = !firstSubmitAt && open && revisions === 0 && !!assignedAt;
+  const toSubmitMs = firstSubmitAt && assignedAt ? Math.max(0, firstSubmitAt - assignedAt) : toSubmitRunning ? Math.max(0, now - assignedAt) : null;
   const due = dueEndMs(t.dueDate);
   const submitDelta = firstSubmitAt && due ? firstSubmitAt - due : null; // > 0 → submitted late
-  const dueDelta = !firstSubmitAt && open && revisions === 0 && due && assignedAt ? now - due : null; // > 0 → overdue right now
+  const dueDelta = toSubmitRunning && due ? now - due : null; // > 0 → overdue right now
 
-  // Re-work: working time after the latest re-assign (+ earlier rounds).
   const hasRework = revisions > 0 || !!rejectedAt;
   const prevRework = Number(t.reworkMs) || 0;
   const reworkRunning = hasRework && open && !!rejectedAt;
-  const activeBased = t.reworkBaseMs != null;
   let segment = 0;
   if (rejectedAt) {
-    if (activeBased) segment = Math.max(0, workMs - (Number(t.reworkBaseMs) || 0));
-    else if (reworkRunning) segment = Math.max(0, now - rejectedAt); // tasks re-assigned before pause existed
+    if (reworkRunning) segment = Math.max(0, now - rejectedAt);
     else if (submittedAt && submittedAt > rejectedAt) segment = submittedAt - rejectedAt;
   }
-  const reworkTicking = reworkRunning && (activeBased ? workRunning : true);
   const resubmittedAt = rejectedAt && submittedAt && submittedAt > rejectedAt ? submittedAt : null;
+
+  // ---- work timer (start / pause / resume / complete) ----
+  const startedAt = toMs(t.startedAt);
+  const runStartedAt = toMs(t.runStartedAt);
+  const pausedAt = toMs(t.pausedAt);
+  const inProgress = status === "IN_PROGRESS";
+  const working = inProgress && !!runStartedAt; // clock is running
+  const paused = inProgress && !runStartedAt; // started, but the clock is stopped
+  const workedBase = Number(t.workedMs) || 0;
+  const pausedBase = Number(t.pausedMs) || 0;
+  const workMs = workedBase + (working ? Math.max(0, now - runStartedAt) : 0);
+  const pausedTotalMs = pausedBase + (paused && pausedAt ? Math.max(0, now - pausedAt) : 0);
 
   const completedAt = status === "APPROVED" ? reviewedAt : null;
   return {
-    assignedAt, startedAt, pausedAt, firstSubmitAt, assignedToSubmitMs, due, submitDelta, dueDelta,
-    workRunning, workPaused, workStarted, workMs,
-    hasRework, revisions, rejectedAt, resubmittedAt, prevRework, reworkRunning, reworkTicking,
+    assignedAt, firstSubmitAt, toSubmitMs, toSubmitRunning, due, submitDelta, dueDelta,
+    hasRework, revisions, rejectedAt, resubmittedAt, prevRework, reworkRunning,
     reworkMs: hasRework ? prevRework + segment : null,
+    startedAt, working, paused, workMs, pausedTotalMs, pausedAt,
     completedAt, totalMs: completedAt && assignedAt ? Math.max(0, completedAt - assignedAt) : null,
     awaitingMs: status === "AWAITING_APPROVAL" && submittedAt ? Math.max(0, now - submittedAt) : null,
   };
@@ -192,8 +196,8 @@ const emptyForm = (department = "") => ({
 });
 
 /* ---------------------------- small pieces ---------------------------- */
-function Pill({ status, paused = false }) {
-  const s = paused ? { label: "Paused", pill: "bg-orange-50 text-orange-700" } : STATUS[status] || STATUS.TODO;
+function Pill({ status }) {
+  const s = STATUS[status] || STATUS.TODO;
   return <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${s.pill}`}>{s.label}</span>;
 }
 
@@ -267,17 +271,24 @@ function RowTimer({ task, now }) {
   const chip = "inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-semibold";
   return (
     <>
-      {t.workRunning && (
-        <span className={`${chip} bg-blue-50 text-blue-700`} title="Working time — running"><LiveDot /><Timer size={11} />Working {fmtDur(t.workMs)}</span>
+      {t.assignedAt && (
+        <span className={`${chip} bg-slate-100 text-slate-600`} title="When the task was assigned"><CalendarClock size={11} />Assigned {fmtStamp(t.assignedAt)}</span>
       )}
-      {t.workPaused && (
-        <span className={`${chip} bg-orange-50 text-orange-700`} title="Timer is paused"><Pause size={11} />Paused · {fmtDur(t.workMs)}</span>
+      {t.working ? (
+        <span className={`${chip} bg-emerald-50 text-emerald-700`} title="Work timer is running"><LiveDot /><Timer size={11} />Working {fmtDur(t.workMs)}</span>
+      ) : t.paused ? (
+        <span className={`${chip} bg-amber-50 text-amber-700`} title="Work timer is paused"><Pause size={11} />Paused · {fmtDur(t.workMs)} worked</span>
+      ) : t.workMs > 0 ? (
+        <span className={`${chip} bg-slate-100 text-slate-700`} title="Active work time (pauses excluded)"><Timer size={11} />Worked {fmtDur(t.workMs)}</span>
+      ) : null}
+      {t.reworkRunning && (
+        <span className={`${chip} bg-red-50 text-red-700`} title="Re-work time since it was re-assigned"><LiveDot /><RotateCcw size={11} />Re-work {fmtDur(t.reworkMs)}</span>
       )}
-      {!t.workRunning && !t.workPaused && t.workStarted && (
-        <span className={`${chip} bg-slate-100 text-slate-700`} title="Total working time"><Timer size={11} />Worked {fmtDur(t.workMs)}</span>
+      {t.toSubmitMs != null && !t.toSubmitRunning && (
+        <span className={`${chip} bg-slate-100 text-slate-700`} title="Assigned → first submission"><Timer size={11} />Submitted in {fmtDur(t.toSubmitMs)}</span>
       )}
-      {t.hasRework && t.reworkMs != null && (
-        <span className={`${chip} bg-red-50 text-red-700`} title="Re-work time (pauses excluded)">{t.reworkTicking && <LiveDot />}<RotateCcw size={11} />Re-work {fmtDur(t.reworkMs)}</span>
+      {t.hasRework && !t.reworkRunning && t.reworkMs != null && (
+        <span className={`${chip} bg-red-50 text-red-700`} title="Total time spent re-working"><RotateCcw size={11} />Re-work {fmtDur(t.reworkMs)}</span>
       )}
       {t.awaitingMs != null && (
         <span className={`${chip} bg-amber-50 text-amber-700`} title="Waiting for review"><LiveDot /><Hourglass size={11} />In review {fmtDur(t.awaitingMs)}</span>
@@ -292,7 +303,6 @@ function RowTimer({ task, now }) {
 function TaskRow({ task, today, now, showAssignee, showDepartment, reviewable, onOpen, canManage, onEdit, onDelete }) {
   const status = statusOf(task);
   const overdue = isOverdue(task, today);
-  const assignedMs = toMs(task.createdAt);
   const tone = { AWAITING_APPROVAL: "bg-amber-50/40 hover:bg-amber-50", REJECTED: "bg-red-50/40 hover:bg-red-50" }[status] || "hover:bg-slate-50";
   const [iconBg, Icon, iconColor] = {
     AWAITING_APPROVAL: ["bg-amber-100", ShieldCheck, "text-amber-700"],
@@ -307,7 +317,7 @@ function TaskRow({ task, today, now, showAssignee, showDepartment, reviewable, o
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">
           <span className="truncate font-semibold text-slate-900">{task.title}</span>
-          <Pill status={status} paused={isPausedTask(task)} />
+          <Pill status={status} />
           <PriorityBadge priority={task.priority} />
           {reviewable && <span className="text-xs font-semibold text-amber-700">Needs your review</span>}
         </div>
@@ -318,7 +328,6 @@ function TaskRow({ task, today, now, showAssignee, showDepartment, reviewable, o
           {showDepartment && task.department && <span className="inline-flex items-center gap-1"><Building2 size={12} />{task.department}</span>}
           {typeLabel(task.taskType) && <span className="rounded-md bg-slate-100 px-1.5 py-0.5 font-medium text-slate-600">{typeLabel(task.taskType)}</span>}
           {task.clientName && <span>{task.clientName}</span>}
-          {assignedMs && <span><CalendarClock size={12} className="mr-1 inline" />Assigned {fmtStamp(assignedMs)}</span>}
           {task.dueDate && (
             <span className={overdue ? "font-semibold text-red-600" : ""}>
               <Clock3 size={12} className="mr-1 inline" />{overdue ? "Overdue · " : "Due "}{formatDate(task.dueDate)}
@@ -326,6 +335,8 @@ function TaskRow({ task, today, now, showAssignee, showDepartment, reviewable, o
           )}
           {task.clientDueDate && <span><CalendarCheck size={12} className="mr-1 inline" />Client {formatDate(task.clientDueDate)}</span>}
           {Number(task.revisionCount) > 0 && <span>Re-assigned #{task.revisionCount}</span>}
+        </div>
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
           <RowTimer task={task} now={now} />
         </div>
         {status === "AWAITING_APPROVAL" && task.submissionNote && (
@@ -336,7 +347,7 @@ function TaskRow({ task, today, now, showAssignee, showDepartment, reviewable, o
         )}
         {status === "REJECTED" && (
           <p className="mt-2 text-xs font-semibold text-red-600">
-            {showAssignee ? "Re-assigned — sent back to the assignee." : "Re-assigned — update your work and resubmit."}
+            {showAssignee ? "Re-assigned — sent back to the assignee." : "Re-assigned — start the task, update your work and resubmit."}
           </p>
         )}
       </div>
@@ -360,13 +371,26 @@ function TaskRow({ task, today, now, showAssignee, showDepartment, reviewable, o
 function TimeTracking({ task }) {
   const now = useNow(1000);
   const t = getTiming(task, now);
-  const live = t.workRunning || t.reworkTicking || t.awaitingMs != null;
+  const status = statusOf(task);
+  const live = t.working || t.reworkRunning || t.toSubmitRunning || t.awaitingMs != null;
   const badge = "inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-bold";
+  const everStarted = !!t.startedAt || t.working || t.paused || t.workMs > 0;
+
+  const workTone = t.working ? "border-emerald-200 bg-emerald-50/60" : t.paused ? "border-amber-200 bg-amber-50/60" : "border-slate-200 bg-slate-50/60";
+  const stateBadge = t.working
+    ? <span className={`${badge} gap-1.5 bg-emerald-100 text-emerald-700`}><LiveDot />Working</span>
+    : t.paused
+      ? <span className={`${badge} gap-1.5 bg-amber-100 text-amber-800`}><Pause size={11} />Paused · timer stopped</span>
+      : status === "TODO"
+        ? <span className={`${badge} bg-slate-200 text-slate-700`}>Not started</span>
+        : status === "REJECTED"
+          ? <span className={`${badge} bg-red-100 text-red-700`}>Waiting to restart</span>
+          : <span className={`${badge} bg-slate-200 text-slate-700`}>Stopped</span>;
 
   const events = [
     ["Assigned", t.assignedAt, "bg-slate-950"],
-    t.startedAt && ["Started", t.startedAt, "bg-blue-500"],
-    t.firstSubmitAt && ["First submitted", t.firstSubmitAt, "bg-indigo-500"],
+    t.startedAt && ["Started", t.startedAt, "bg-indigo-500"],
+    t.firstSubmitAt && ["First submitted", t.firstSubmitAt, "bg-blue-500"],
     t.rejectedAt && [t.revisions > 1 ? `Re-assigned (latest of ${t.revisions})` : "Re-assigned", t.rejectedAt, "bg-red-500"],
     t.resubmittedAt && ["Resubmitted", t.resubmittedAt, "bg-amber-500"],
     t.completedAt && ["Approved · Completed", t.completedAt, "bg-emerald-500"],
@@ -380,28 +404,38 @@ function TimeTracking({ task }) {
       </div>
 
       <div className="grid gap-3 p-4 sm:grid-cols-2">
-        {/* Working time: runs from Start, stops on Pause */}
+        {/* Work timer: runs only between Start/Resume and Pause/Submit */}
+        <div className={`rounded-xl border p-4 sm:col-span-2 ${workTone}`}>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-600"><Timer size={12} />Work timer · pauses excluded</p>
+              <p className="mt-2 text-3xl font-bold tabular-nums tracking-tight text-slate-950">{everStarted ? fmtDur(t.workMs, true) : "Not started"}</p>
+            </div>
+            {stateBadge}
+          </div>
+          <dl className="mt-3 grid grid-cols-2 gap-x-6 gap-y-1 text-xs text-slate-600 sm:grid-cols-4">
+            <div><dt>Assigned</dt><dd className="font-semibold text-slate-900">{fmtStamp(t.assignedAt)}</dd></div>
+            <div><dt>Started</dt><dd className="font-semibold text-slate-900">{t.startedAt ? fmtStamp(t.startedAt) : "Not yet"}</dd></div>
+            <div><dt>Time paused</dt><dd className="font-semibold text-slate-900">{t.pausedTotalMs > 0 ? fmtDur(t.pausedTotalMs, t.paused) : "—"}</dd></div>
+            <div><dt>Waiting to start</dt><dd className="font-semibold text-slate-900">{t.assignedAt && t.startedAt ? fmtDur(Math.max(0, t.startedAt - t.assignedAt)) : t.assignedAt && status === "TODO" ? fmtDur(Math.max(0, now - t.assignedAt), true) : "—"}</dd></div>
+          </dl>
+        </div>
+
+        {/* Assigned → first submit */}
         <div className="rounded-xl border border-blue-100 bg-blue-50/50 p-4">
-          <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-blue-700">
-            <Timer size={12} />{t.workRunning ? "Working time · running" : t.workPaused ? "Working time · paused" : "Working time"}
-          </p>
-          <p className="mt-2 text-2xl font-bold tabular-nums tracking-tight text-slate-950">{t.workStarted ? fmtDur(t.workMs, true) : "Not started"}</p>
+          <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-blue-700"><Timer size={12} />{t.toSubmitRunning ? "Time since assigned" : "Time taken to submit"}</p>
+          <p className="mt-2 text-2xl font-bold tabular-nums tracking-tight text-slate-950">{t.toSubmitMs != null ? fmtDur(t.toSubmitMs, t.toSubmitRunning) : "Not recorded"}</p>
           <div className="mt-2 flex flex-wrap gap-1.5">
-            {t.workRunning && <span className={`${badge} bg-emerald-100 text-emerald-700`}>Running</span>}
-            {t.workPaused && <span className={`${badge} bg-orange-100 text-orange-700`}>Paused · timer stopped</span>}
             {t.submitDelta != null && (t.submitDelta > 0
-              ? <span className={`${badge} bg-red-100 text-red-700`}>Submitted late by {fmtDur(t.submitDelta)}</span>
-              : <span className={`${badge} bg-emerald-100 text-emerald-700`}>Submitted on time</span>)}
+              ? <span className={`${badge} bg-red-100 text-red-700`}>Late by {fmtDur(t.submitDelta)}</span>
+              : <span className={`${badge} bg-emerald-100 text-emerald-700`}>On time</span>)}
             {t.dueDelta != null && (t.dueDelta > 0
               ? <span className={`${badge} bg-red-100 text-red-700`}>Overdue by {fmtDur(t.dueDelta)}</span>
               : <span className={`${badge} bg-slate-200 text-slate-700`}>Due in {fmtDur(-t.dueDelta)}</span>)}
           </div>
           <dl className="mt-3 space-y-1 text-xs text-slate-600">
             <div className="flex justify-between gap-3"><dt>Assigned</dt><dd className="font-semibold text-slate-900">{fmtStamp(t.assignedAt)}</dd></div>
-            <div className="flex justify-between gap-3"><dt>Started</dt><dd className="font-semibold text-slate-900">{t.startedAt ? fmtStamp(t.startedAt) : "Not started"}</dd></div>
-            {t.workPaused && <div className="flex justify-between gap-3"><dt>Paused at</dt><dd className="font-semibold text-slate-900">{t.pausedAt ? fmtStamp(t.pausedAt) : "—"}</dd></div>}
             <div className="flex justify-between gap-3"><dt>First submitted</dt><dd className="font-semibold text-slate-900">{t.firstSubmitAt ? fmtStamp(t.firstSubmitAt) : "Not yet"}</dd></div>
-            {t.assignedToSubmitMs != null && <div className="flex justify-between gap-3"><dt>Assigned → submitted</dt><dd className="font-semibold text-slate-900">{fmtDur(t.assignedToSubmitMs)}</dd></div>}
             <div className="flex justify-between gap-3"><dt>Task due</dt><dd className="font-semibold text-slate-900">{formatDate(task.dueDate)}</dd></div>
           </dl>
         </div>
@@ -415,7 +449,6 @@ function TimeTracking({ task }) {
             <p className="mt-2 text-2xl font-bold tabular-nums tracking-tight text-slate-950">{fmtDur(t.reworkMs, t.reworkRunning)}</p>
             <div className="mt-2 flex flex-wrap gap-1.5">
               <span className={`${badge} bg-red-100 text-red-700`}>Re-assigned{t.revisions > 0 ? ` ×${t.revisions}` : ""}</span>
-              {t.reworkRunning && t.workPaused && <span className={`${badge} bg-orange-100 text-orange-700`}>Timer paused</span>}
               {t.reworkRunning && <span className={`${badge} bg-amber-100 text-amber-800`}>Waiting for resubmission</span>}
             </div>
             <dl className="mt-3 space-y-1 text-xs text-slate-600">
@@ -429,7 +462,7 @@ function TimeTracking({ task }) {
             <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500"><RotateCcw size={12} />Re-assignment</p>
             <p className="mt-2 text-2xl font-bold tracking-tight text-slate-950">None</p>
             <p className="mt-2 text-xs leading-5 text-slate-500">
-              {statusOf(task) === "APPROVED" ? "Approved without any re-work." : "Not re-assigned. If the reviewer sends it back, the re-work timer starts here."}
+              {status === "APPROVED" ? "Approved without any re-work." : "Not re-assigned. If the reviewer sends it back, the re-work timer starts here."}
             </p>
           </div>
         )}
@@ -508,7 +541,11 @@ function TaskForm({ open, editing, form, taskTypes, deptLocked, assignees, clien
               <select required disabled={!form.department} value={form.assignedTo} onChange={(e) => onChange("assignedTo", e.target.value)}
                 className={`${field} disabled:bg-slate-50 disabled:text-slate-400`}>
                 <option value="">{form.department ? "Select person" : "Choose a task type first"}</option>
-                {assignees.map((m) => <option key={m.id} value={m.id}>{personName(m)} — {m.role}{m.designation ? ` · ${m.designation}` : ""}</option>)}
+                {assignees.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {personName(m)} — {m.role}{m.designation ? ` · ${m.designation}` : ""}{m.department !== form.department ? ` · 2nd dept (${m.department})` : ""}
+                  </option>
+                ))}
               </select>
             </Labeled>
             <Labeled label="Client">
@@ -557,9 +594,9 @@ function TaskDetails({
   const status = statusOf(task);
   const rejected = status === "REJECTED";
   const done = status === "APPROVED";
+  const isRework = rejected || Number(task.revisionCount) > 0;
   const canSubmit = canWork && ["TODO", "IN_PROGRESS", "REJECTED"].includes(status);
-  const inProgress = status === "IN_PROGRESS";
-  const running = inProgress && !!task.runningSince;
+  const working = status === "IN_PROGRESS" && !!toMs(task.runStartedAt); // clock running (otherwise paused)
   const btn = "inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold disabled:opacity-50";
   const meta = [
     ["Assigned to", task.assignedToName || "Team member", UserRound],
@@ -584,7 +621,10 @@ function TaskDetails({
         <div className="shrink-0 border-b border-slate-100 px-5 py-3 sm:px-7">
           <div className="flex items-start justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
-              <Pill status={status} paused={isPausedTask(task)} />
+              <Pill status={status} />
+              {status === "IN_PROGRESS" && (working
+                ? <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700"><LiveDot />Timer running</span>
+                : <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-700"><Pause size={12} />Timer paused</span>)}
               <PriorityBadge priority={task.priority} />
               {Number(task.revisionCount) > 0 && <span className="rounded-full bg-red-50 px-2.5 py-1 text-xs font-medium text-red-600">Re-assigned #{task.revisionCount}</span>}
             </div>
@@ -676,7 +716,7 @@ function TaskDetails({
             </section>
           )}
 
-          {/* Time tracking: assigned → start / pause → complete & submit, re-assign → re-work */}
+          {/* Time tracking: assigned → start → pause/resume → submit; re-assign → re-work */}
           <TimeTracking task={task} />
 
           <section className="rounded-2xl border border-slate-100">
@@ -716,34 +756,31 @@ function TaskDetails({
                 </button>
               </div>
             </div>
-          ) : (canWork && canSubmit) ? (
+          ) : canSubmit ? (
             <div>
-              {!inProgress && (
-                <p className="mb-2 text-center text-xs text-slate-400 sm:text-right">
-                  {rejected ? "Press Start task to begin re-working — your timer starts now." : "Press Start task to begin — your working timer starts now."}
-                </p>
-              )}
-              {inProgress && !running && (
-                <p className="mb-2 text-center text-xs font-semibold text-orange-600 sm:text-right">Timer paused — press Resume to continue.</p>
-              )}
-              <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-                {!inProgress && (
-                  <button disabled={busy} onClick={() => onStart(task)} className={`${btn} justify-center bg-slate-950 text-white hover:bg-slate-800`}>
-                    <Play size={16} />{busy ? "Starting…" : "Start task"}
+              <p className="mb-2 text-center text-xs text-slate-500 sm:text-right">
+                {status === "IN_PROGRESS"
+                  ? working ? "Your work timer is running. Pause it whenever you step away." : "Your work timer is paused. Resume to start the clock again."
+                  : isRework ? "Press Start to begin the re-work timer." : "Press Start to begin your work timer."}
+              </p>
+              <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
+                {["TODO", "REJECTED"].includes(status) && (
+                  <button type="button" disabled={busy} onClick={() => onStart(task)} className={`${btn} justify-center bg-blue-600 text-white hover:bg-blue-700`}>
+                    <Play size={16} />{busy ? "Starting…" : isRework ? "Start re-work" : "Start task"}
                   </button>
                 )}
-                {inProgress && (running ? (
-                  <button disabled={busy} onClick={() => onPause(task)} className={`${btn} justify-center border border-orange-200 bg-orange-50 text-orange-700 hover:bg-orange-100`}>
+                {status === "IN_PROGRESS" && (working ? (
+                  <button type="button" disabled={busy} onClick={() => onPause(task)} className={`${btn} justify-center border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100`}>
                     <Pause size={16} />{busy ? "Pausing…" : "Pause"}
                   </button>
                 ) : (
-                  <button disabled={busy} onClick={() => onResume(task)} className={`${btn} justify-center border border-slate-200 text-slate-700 hover:bg-slate-50`}>
-                    <Play size={16} />{busy ? "Resuming…" : task.startedAt ? "Resume" : "Start timer"}
+                  <button type="button" disabled={busy} onClick={() => onResume(task)} className={`${btn} justify-center border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100`}>
+                    <Play size={16} />{busy ? "Resuming…" : "Resume"}
                   </button>
                 ))}
-                {inProgress && (
-                  <button disabled={busy} onClick={() => setSubmitOpen(true)} className={`${btn} justify-center bg-emerald-600 text-white hover:bg-emerald-700`}>
-                    <Send size={16} />Complete &amp; submit
+                {status === "IN_PROGRESS" && (
+                  <button type="button" disabled={busy} onClick={() => setSubmitOpen(true)} className={`${btn} justify-center bg-slate-950 text-white hover:bg-slate-800`}>
+                    <CheckCircle2 size={16} />Complete &amp; submit
                   </button>
                 )}
               </div>
@@ -764,9 +801,9 @@ function TaskDetails({
             className="w-full max-w-xl rounded-3xl bg-white p-6 shadow-2xl sm:p-7">
             <div className="flex items-start justify-between gap-4">
               <div>
-                <p className="text-xs font-semibold uppercase tracking-[0.16em] text-slate-400">Complete &amp; submit for review</p>
+                <p className="text-xs font-semibold uppercase tracking-[0.16em] text-slate-400">Complete &amp; {isRework ? "resubmit" : "submit"} for review</p>
                 <h3 className="mt-1 text-xl font-bold text-slate-950">{task.title}</h3>
-                <p className="mt-1 text-sm text-slate-500">Your working timer stops when you submit. Your manager and CEO / COO / HR will approve or re-assign it.</p>
+                <p className="mt-1 text-sm text-slate-500">Your work timer stops when you submit. Your manager and CEO / COO / HR will approve or re-assign it.</p>
               </div>
               <button type="button" disabled={busy || uploadingFile} onClick={() => setSubmitOpen(false)} className="rounded-xl p-2 text-slate-400 hover:bg-slate-100"><X size={20} /></button>
             </div>
@@ -873,10 +910,10 @@ export default function Tasks() {
   const userById = useMemo(() => Object.fromEntries(users.map((u) => [u.id, u])), [users]);
   const activeUsers = useMemo(() => users.filter((u) => u.isActive !== false), [users]);
   const managers = activeUsers.filter((u) => u.role === "MANAGER" && u.department);
-  // A person is assignable in their primary department AND in their second department.
+  // People of a department = primary OR second department (e.g. a Post Production editor whose
+  // second department is Production now shows up for Production tasks).
   const assigneesFor = (department) =>
-    !department ? [] : activeUsers.filter((u) =>
-      (u.department === department || u.secondaryDepartment === department) && (isAdmin || u.id === uid || u.role === "EMPLOYEE"));
+    !department ? [] : activeUsers.filter((u) => inDept(u, department) && (isAdmin || u.id === uid || u.role === "EMPLOYEE"));
 
   const employeeOptions = useMemo(() => {
     const map = new Map(tasks.filter((t) => t.assignedTo).map((t) => [t.assignedTo, t.assignedToName || "Team member"]));
@@ -1007,8 +1044,8 @@ export default function Tasks() {
   }
 
   /* ---------------------------- workflow ---------------------------- */
-  // keepOpen: start / pause / resume keep the details panel open so the live timer stays on screen.
-  async function writeTask(t, data, fallback, keepOpen = false) {
+  // keepOpen: start / pause / resume leave the details panel open so the live timer stays in view.
+  async function writeTask(t, data, fallback, { keepOpen = false } = {}) {
     if (!t?.id || busy) return false;
     setBusy(true);
     setError("");
@@ -1025,34 +1062,36 @@ export default function Tasks() {
     }
   }
 
-  // Working time already banked + the stretch that is running right now.
-  const bankedWorkMs = (t) => {
-    const since = toMs(t.runningSince);
-    return (Number(t.activeMs) || 0) + (t.runningSince && since ? Math.max(0, Date.now() - since) : 0);
+  // START — To do / Re-assigned → In progress; the work clock starts now.
+  const startWork = (t) => {
+    if (t.assignedTo !== uid) return;
+    return writeTask(t, {
+      status: "IN_PROGRESS", runStartedAt: serverTimestamp(), pausedAt: null,
+      ...(!t.startedAt ? { startedAt: serverTimestamp() } : {}), // first start only (rules enforce this)
+    }, "Could not start the task.", { keepOpen: true });
   };
 
-  // START TASK — starts the working timer (first start also stamps startedAt, once).
-  const startWork = (t) => writeTask(t, {
-    status: "IN_PROGRESS", runningSince: serverTimestamp(), pausedAt: null,
-    ...(!t.startedAt ? { startedAt: serverTimestamp() } : {}),
-    ...(t.activeMs == null ? { activeMs: 0 } : {}),
-  }, "Could not start the task.", true);
+  // PAUSE — bank the running segment into workedMs and stop the clock.
+  const pauseWork = (t) => {
+    if (t.assignedTo !== uid) return;
+    const runStart = toMs(t.runStartedAt);
+    if (!runStart) return setError("The timer is not running yet — try again in a moment.");
+    return writeTask(t, {
+      runStartedAt: null, pausedAt: serverTimestamp(),
+      workedMs: Math.round((Number(t.workedMs) || 0) + Math.max(0, Date.now() - runStart)),
+    }, "Could not pause the task.", { keepOpen: true });
+  };
 
-  // PAUSE — banks the running stretch and stops the timer.
-  function pauseWork(t) {
-    if (statusOf(t) !== "IN_PROGRESS" || !t.runningSince) return;
-    if (!toMs(t.runningSince)) return setError("Timer is still syncing — try again in a moment.");
-    writeTask(t, { runningSince: null, pausedAt: serverTimestamp(), activeMs: bankedWorkMs(t) }, "Could not pause the task.", true);
-  }
-
-  // RESUME — starts a new running stretch.
-  function resumeWork(t) {
-    if (statusOf(t) !== "IN_PROGRESS" || t.runningSince) return;
-    writeTask(t, {
-      runningSince: serverTimestamp(), pausedAt: null,
+  // RESUME — start a new running segment; the pause gap is added to pausedMs.
+  const resumeWork = (t) => {
+    if (t.assignedTo !== uid) return;
+    const pausedAt = toMs(t.pausedAt);
+    return writeTask(t, {
+      runStartedAt: serverTimestamp(), pausedAt: null,
+      ...(pausedAt ? { pausedMs: Math.round((Number(t.pausedMs) || 0) + Math.max(0, Date.now() - pausedAt)) } : {}),
       ...(!t.startedAt ? { startedAt: serverTimestamp() } : {}),
-    }, "Could not resume the task.", true);
-  }
+    }, "Could not resume the task.", { keepOpen: true });
+  };
 
   function archiveTask(t) {
     if (canManageTask(t) && !busy && window.confirm(`Archive "${t.title}"?`)) writeTask(t, { archived: true }, "Could not archive the task.");
@@ -1082,21 +1121,15 @@ export default function Tasks() {
     if (decision === "REJECTED" && !note) return setError("Add review notes explaining why the task is re-assigned.");
 
     // Time tracking: on re-assign, bank the re-work time of the round that just finished
-    // (working time since the previous re-assign — pauses excluded) so the next round starts fresh.
+    // (previous re-assign → this submission) so the next round can start from a fresh rejectedAt.
     const prevRejectedAt = toMs(t.rejectedAt);
     const submittedAt = toMs(t.submittedAt);
-    const active = Number(t.activeMs) || 0;
-    let add = 0;
-    if (prevRejectedAt) {
-      if (t.reworkBaseMs != null) add = Math.max(0, active - (Number(t.reworkBaseMs) || 0));
-      else if (submittedAt && submittedAt > prevRejectedAt) add = submittedAt - prevRejectedAt; // re-assigned before pause existed
-    }
-    const reworkMs = (Number(t.reworkMs) || 0) + add;
+    const reworkMs = (Number(t.reworkMs) || 0) + (prevRejectedAt && submittedAt && submittedAt > prevRejectedAt ? submittedAt - prevRejectedAt : 0);
 
     writeTask(t, {
       status: decision, reviewedBy: uid, reviewedByName: String(profile?.name || "Reviewer").slice(0, 120), reviewedAt: serverTimestamp(),
       approvalComment: decision === "APPROVED" ? note || "Approved" : note,
-      ...(decision === "REJECTED" ? { revisionCount: (Number(t.revisionCount) || 0) + 1, rejectedAt: serverTimestamp(), reworkMs, reworkBaseMs: active } : {}),
+      ...(decision === "REJECTED" ? { revisionCount: (Number(t.revisionCount) || 0) + 1, rejectedAt: serverTimestamp(), reworkMs } : {}),
     }, "Could not save the review.");
   }
 
@@ -1130,26 +1163,34 @@ export default function Tasks() {
     }
   }
 
-  // COMPLETE & SUBMIT: "where did you submit" note is required, the PDF is optional.
-  // Stops the working timer (banks the running stretch). Returns true on success (closes the submit box).
+  // Complete & submit for review: "where did you submit" note is required, the PDF is optional.
+  // The work timer is settled in the same write (running segment banked, or pause gap closed).
+  // Returns true on success (closes the submit box).
   async function submitForApproval(t) {
     if (busy || uploadingFile || t.assignedTo !== uid) return false;
     const note = submissionNote.trim().slice(0, 2000);
     if (!note) { setError("Tell your reviewer where you submitted the task."); return false; }
-    if (t.runningSince && !toMs(t.runningSince)) { setError("Timer is still syncing — try again in a moment."); return false; }
     setError("");
     try {
       // New PDF → upload it. No PDF → clear any PDF from an earlier submission.
       const attachment = approvalFile
         ? await uploadApprovalPdf(t)
         : Object.fromEntries(ATTACHMENT_KEYS.map((k) => [k, deleteField()]));
+
+      // Settle the work timer at the moment of submission (after any upload).
+      const nowMs = Date.now();
+      const runStart = toMs(t.runStartedAt);
+      const pausedAt = toMs(t.pausedAt);
+      const timer = runStart
+        ? { runStartedAt: null, workedMs: Math.round((Number(t.workedMs) || 0) + Math.max(0, nowMs - runStart)) }
+        : pausedAt
+          ? { pausedAt: null, pausedMs: Math.round((Number(t.pausedMs) || 0) + Math.max(0, nowMs - pausedAt)) }
+          : {};
+
       const ok = await writeTask(t, {
         status: "AWAITING_APPROVAL", submittedBy: uid, submittedAt: serverTimestamp(), submissionNote: note,
         submittedByName: String(profile?.name || t.assignedToName || "Team member").slice(0, 120),
-        approvalComment: "", reviewedBy: "", reviewedByName: "", reviewedAt: null, ...attachment,
-        // Timer: stop and bank the running stretch.
-        runningSince: null, pausedAt: null, activeMs: bankedWorkMs(t),
-        ...(!t.startedAt ? { startedAt: serverTimestamp() } : {}),
+        approvalComment: "", reviewedBy: "", reviewedByName: "", reviewedAt: null, ...attachment, ...timer,
         // Time tracking: the very first submission is stamped once and never changed (rules enforce this).
         ...(!t.firstSubmittedAt && !t.submittedAt ? { firstSubmittedAt: serverTimestamp() } : {}),
       }, "Could not submit the task for review.");
@@ -1202,7 +1243,7 @@ export default function Tasks() {
               {isAdmin ? "Assign work to any department, track every team, and approve or re-assign submissions."
                 : isCompany ? "View every team's tasks. Assigning and approving is done by CEO, COO, HR and department managers."
                 : isDeptManager ? "Assign work to your team, track progress per employee, and review submissions."
-                  : "Start your work, pause when needed, then complete and submit it for review. Revise anything sent back."}
+                  : "Start your task, pause when you step away, then complete and submit it for review. Revise anything sent back."}
             </p>
           </div>
           {canAssign && (

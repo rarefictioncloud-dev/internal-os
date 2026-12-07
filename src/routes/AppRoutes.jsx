@@ -8,6 +8,7 @@ import {
 import Login from "../pages/Login";
 import Dashboard from "../pages/Dashboard";
 import Tasks from "../pages/Tasks";
+import Tracker from "../pages/tracker";
 import Clients from "../pages/Clients";
 import Calendar from "../pages/Calendar";
 import Deliverables from "../pages/Deliverables";
@@ -169,6 +170,21 @@ function AppRoutes() {
             <ProtectedRoute>
               <AppLayout>
                 <Tasks />
+              </AppLayout>
+            </ProtectedRoute>
+          }
+        />
+
+        {/* =====================================================
+            DAILY TRACKER
+            ===================================================== */}
+
+        <Route
+          path="/tracker"
+          element={
+            <ProtectedRoute>
+              <AppLayout>
+                <Tracker />
               </AppLayout>
             </ProtectedRoute>
           }

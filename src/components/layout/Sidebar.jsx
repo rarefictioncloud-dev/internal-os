@@ -1,6 +1,6 @@
 import {
   BarChart3, Bell, BookOpen, BriefcaseBusiness, CalendarDays, CalendarOff, CheckSquare, ClipboardCheck, Clock3, FileText, FolderKanban,
-  Gamepad2, Home, LogOut, MessageSquare, NotebookPen, Receipt, Users, X,
+  Gamepad2, Home, ListChecks, LogOut, MessageSquare, NotebookPen, Receipt, Users, X,
 } from "lucide-react";
 import { NavLink, useNavigate } from "react-router-dom";
 import { useEffect, useRef, useState } from "react";
@@ -106,7 +106,7 @@ const groups = (role, department) => {
   ];
 
   return [
-    ["WORK", [["Home", "/", Home], ["Tasks", "/tasks", CheckSquare], ["Leaves", "/leaves", CalendarOff], ["Messages", "/messages", MessageSquare], ["Notes", "/notes", NotebookPen], ["Stress Buster", "/games", Gamepad2]]],
+    ["WORK", [["Home", "/", Home], ["Tasks", "/tasks", CheckSquare], ["Daily Tracker", "/tracker", ListChecks], ["Leaves", "/leaves", CalendarOff], ["Messages", "/messages", MessageSquare], ["Notes", "/notes", NotebookPen], ["Stress Buster", "/games", Gamepad2]]],
     ["PRODUCTION", [
       ...(["CEO", "COO", "MANAGER", "HR", "LEAD"].includes(normalizedRole) ? [["Clients", "/clients", FolderKanban]] : []),
       ["Deliverables", "/deliverables", FileText],

@@ -10,7 +10,6 @@ import {
   Megaphone,
   Plus,
   Send,
-  Users,
   X,
 } from "lucide-react";
 import { collection, doc, limit, onSnapshot, query, serverTimestamp, updateDoc, where } from "firebase/firestore";
@@ -516,7 +515,7 @@ export default function Dashboard() {
       : `${pendingTasks.length} task${pendingTasks.length === 1 ? "" : "s"} pending${
           overdueCount ? ` · ${overdueCount} overdue` : ""
         }`;
-  const managerSummary = `${activeToday} present today · ${production.length} deliverable${
+  const managerSummary = `${production.length} deliverable${
     production.length === 1 ? "" : "s"
   } in production`;
 
@@ -947,9 +946,7 @@ export default function Dashboard() {
 
         {/* Stats */}
         <section
-          className={`rfm-rise mb-5 grid grid-cols-1 gap-4 sm:mb-6 lg:gap-5 ${
-            isManager ? "sm:grid-cols-2 lg:grid-cols-3" : "sm:grid-cols-2"
-          }`}
+          className="rfm-rise mb-5 grid grid-cols-1 gap-4 sm:mb-6 sm:grid-cols-2 lg:gap-5"
           style={{ animationDelay: ".08s" }}
         >
           {isManager ? (
@@ -968,14 +965,6 @@ export default function Dashboard() {
                 value={production.length}
                 note="In production"
                 onClick={() => navigate("/deliverables")}
-              />
-              <StatTile
-                icon={Users}
-                label="Team Present Today"
-                value={activeToday}
-                note="Members present"
-                onClick={() => navigate("/attendance")}
-                className="sm:col-span-2 lg:col-span-1"
               />
             </>
           ) : (

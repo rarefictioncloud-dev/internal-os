@@ -19,9 +19,10 @@ import { useAuth } from "../context/AuthContext";
  * Collection : dailyTracker
  * Document ID: {uid}_{YYYY-MM-DD}   (one entry per person per day)
  *
- *   Everyone          -> writes + reads their own entry
- *   MANAGER           -> also reads their own department's entries
- *   CEO / COO / HR    -> read every entry in the company
+ *   Everyone except CEO / COO -> writes + reads their own entry
+ *   MANAGER                   -> also reads their own department's entries
+ *   CEO / COO / HR            -> read every entry in the company
+ *   CEO / COO                 -> do not get the "My tasks" box (view only)
  *
  * Changing the date shows what everyone wrote on that day.
  *
@@ -31,6 +32,8 @@ import { useAuth } from "../context/AuthContext";
 
 const MAX_LEN = 10000;
 const ADMIN_ROLES = ["CEO", "COO", "HR"];
+// Roles that only view the company tracker and don't log their own tasks.
+const VIEW_ONLY_ROLES = ["CEO", "COO"];
 
 const pad = (n) => String(n).padStart(2, "0");
 const toDateKey = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -56,7 +59,7 @@ const sentenceCase = (s) => {
 };
 
 const card =
-  "rounded-[22px] border border-black/[0.08] bg-white shadow-[0_14px_32px_-22px_rgba(5,5,5,.35)]";
+  "rounded-[28px] border border-black/[0.06] bg-white shadow-[0_24px_60px_-36px_rgba(5,5,5,.28)]";
 
 export default function Tracker() {
   const { profile, user } = useAuth();
@@ -67,6 +70,7 @@ export default function Tracker() {
   const isAdmin = ADMIN_ROLES.includes(role);
   const isManager = role === "MANAGER" && department.length > 0;
   const canSeeOthers = isAdmin || isManager;
+  const hideMyBox = VIEW_ONLY_ROLES.includes(role);
 
   const todayKey = toDateKey(new Date());
   const [dateKey, setDateKey] = useState(todayKey);
@@ -201,104 +205,109 @@ export default function Tracker() {
   }
 
   return (
-    <div className="mx-auto w-full max-w-5xl px-4 pb-16 pt-6 sm:px-6">
-      {/* HEADER */}
-      <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-black/40">
-            RFM / Daily tracker
-          </p>
-          <h1 className="mt-1 text-[30px] font-bold tracking-[-0.02em] text-[#050505]">
-            Daily Tracker
-          </h1>
-          <p className="mt-0.5 text-sm text-black/50">{prettyDate(dateKey)}</p>
-        </div>
-
-        <label className="flex items-center gap-2 rounded-[14px] border border-black/[0.08] bg-white px-3 py-2 text-sm shadow-sm">
-          <CalendarDays size={16} className="text-red-500" />
-          <input
-            type="date"
-            value={dateKey}
-            max={todayKey}
-            onChange={(e) => e.target.value && setDateKey(e.target.value)}
-            className="bg-transparent text-[13px] font-medium text-[#050505] outline-none"
-          />
-        </label>
-      </div>
-
-      {/* MY BOX */}
-      <section className={`${card} p-5`}>
-        <div className="mb-3 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <span className="grid h-9 w-9 place-items-center rounded-[12px] bg-[#050505] text-red-500">
-              <ListChecks size={17} />
-            </span>
-            <h2 className="text-[15px] font-semibold text-[#050505]">
-              My tasks {isToday ? "today" : `on ${dateKey}`}
-            </h2>
-          </div>
-          <span className="text-xs text-black/45">
-            {myDoc?.updatedAt
-              ? `Last saved ${timeOf(myDoc.updatedAt)}`
-              : isToday
-              ? "Not saved yet"
-              : "No entry for this day"}
-          </span>
-        </div>
-
-        <textarea
-          value={text}
-          disabled={!isToday || myDoc === undefined}
-          maxLength={MAX_LEN}
-          onChange={(e) => {
-            setText(e.target.value);
-            markDirty(true);
-            setJustSaved(false);
-          }}
-          onKeyDown={(e) => {
-            if ((e.ctrlKey || e.metaKey) && e.key === "Enter") save();
-          }}
-          placeholder={
-            isToday
-              ? "Write everything you worked on today…\n• Edited reel for client A\n• Call with client B"
-              : "Past entries are read-only."
-          }
-          className="min-h-[240px] w-full resize-y rounded-[16px] border border-black/[0.1] bg-[#fafaf8] p-4 text-[14.5px] leading-relaxed text-[#050505] outline-none transition placeholder:text-black/30 focus:border-red-500 focus:bg-white disabled:cursor-not-allowed disabled:opacity-70"
+    <div className="mx-auto w-full max-w-6xl px-4 pb-20 pt-4 sm:px-6 sm:pt-6 lg:px-8">
+      {/* HERO */}
+      <section className="relative overflow-hidden rounded-[32px] border border-black/[0.06] bg-white px-6 py-8 shadow-[0_24px_60px_-36px_rgba(5,5,5,.28)] sm:rounded-[40px] sm:px-10 sm:py-12">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 right-0 w-3/4 bg-gradient-to-l from-rose-100/70 via-rose-50/40 to-transparent"
         />
+        <div className="relative flex flex-wrap items-end justify-between gap-6">
+          <div className="min-w-0">
+            <h1 className="text-[28px] font-extrabold leading-[1.05] tracking-[-0.03em] text-[#050505] sm:text-[36px]">
+              Daily Tracker
+            </h1>
+            <p className="mt-3 text-[15px] text-black/55 sm:text-base">{prettyDate(dateKey)}</p>
+          </div>
 
-        <div className="mt-3 flex items-center justify-between gap-3">
-          <span className="text-xs text-black/45">
-            {text.length}/{MAX_LEN}
-            {dirty ? " · unsaved changes" : ""}
-          </span>
-          {isToday && (
-            <button
-              type="button"
-              onClick={save}
-              disabled={saving || !dirty}
-              className="inline-flex h-10 items-center gap-2 rounded-[12px] bg-[#050505] px-5 text-[13px] font-semibold text-white shadow-[0_10px_20px_-10px_rgba(5,5,5,.6)] transition hover:bg-black/85 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              {saving ? (
-                <Loader2 size={15} className="animate-spin" />
-              ) : justSaved ? (
-                <Check size={15} />
-              ) : null}
-              {saving ? "Saving…" : justSaved ? "Saved" : myDoc ? "Update" : "Save"}
-            </button>
-          )}
+          <label className="flex items-center gap-3 rounded-2xl border border-black/[0.08] bg-white/90 px-4 py-3 shadow-sm backdrop-blur">
+            <CalendarDays size={18} className="text-red-500" />
+            <input
+              type="date"
+              value={dateKey}
+              max={todayKey}
+              onChange={(e) => e.target.value && setDateKey(e.target.value)}
+              className="bg-transparent text-[14px] font-medium text-[#050505] outline-none"
+            />
+          </label>
         </div>
-        {error && <p className="mt-3 text-[13px] text-red-600">{error}</p>}
       </section>
+
+      {/* MY BOX — hidden for CEO / COO */}
+      {!hideMyBox && (
+        <section className={`${card} mt-8 p-6 sm:mt-10 sm:p-9`}>
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <span className="grid h-11 w-11 place-items-center rounded-2xl bg-[#050505] text-red-500">
+                <ListChecks size={19} />
+              </span>
+              <h2 className="text-base font-semibold tracking-tight text-[#050505] sm:text-[17px]">
+                My tasks {isToday ? "today" : `on ${dateKey}`}
+              </h2>
+            </div>
+            <span className="rounded-full bg-black/[0.04] px-3 py-1.5 text-xs font-medium text-black/50">
+              {myDoc?.updatedAt
+                ? `Last saved ${timeOf(myDoc.updatedAt)}`
+                : isToday
+                ? "Not saved yet"
+                : "No entry for this day"}
+            </span>
+          </div>
+
+          <textarea
+            value={text}
+            disabled={!isToday || myDoc === undefined}
+            maxLength={MAX_LEN}
+            onChange={(e) => {
+              setText(e.target.value);
+              markDirty(true);
+              setJustSaved(false);
+            }}
+            onKeyDown={(e) => {
+              if ((e.ctrlKey || e.metaKey) && e.key === "Enter") save();
+            }}
+            placeholder={
+              isToday
+                ? "Write everything you worked on today…\n• Edited reel for client A\n• Call with client B"
+                : "Past entries are read-only."
+            }
+            className="min-h-[280px] w-full resize-y rounded-[22px] border border-black/[0.08] bg-[#fafaf8] p-5 text-[15px] leading-[1.75] text-[#050505] outline-none transition placeholder:text-black/30 focus:border-red-500 focus:bg-white focus:ring-4 focus:ring-red-500/10 disabled:cursor-not-allowed disabled:opacity-70 sm:min-h-[320px] sm:p-6"
+          />
+
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-4">
+            <span className="text-xs text-black/45">
+              {text.length}/{MAX_LEN}
+              {dirty ? " · unsaved changes" : ""}
+            </span>
+            {isToday && (
+              <button
+                type="button"
+                onClick={save}
+                disabled={saving || !dirty}
+                className="inline-flex h-11 items-center gap-2 rounded-2xl bg-red-600 px-6 text-[13.5px] font-semibold text-white shadow-[0_12px_24px_-12px_rgba(220,38,38,.7)] transition hover:bg-red-700 active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none"
+              >
+                {saving ? (
+                  <Loader2 size={15} className="animate-spin" />
+                ) : justSaved ? (
+                  <Check size={15} />
+                ) : null}
+                {saving ? "Saving…" : justSaved ? "Saved" : myDoc ? "Update" : "Save"}
+              </button>
+            )}
+          </div>
+          {error && <p className="mt-4 text-[13px] text-red-600">{error}</p>}
+        </section>
+      )}
 
       {/* TEAM VIEW — manager / CEO / COO / HR */}
       {canSeeOthers && (
-        <section className="mt-10">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <span className="grid h-9 w-9 place-items-center rounded-[12px] bg-red-50 text-red-600">
-                <Users size={17} />
+        <section className={hideMyBox ? "mt-8 sm:mt-10" : "mt-12 sm:mt-14"}>
+          <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <span className="grid h-11 w-11 place-items-center rounded-2xl bg-red-50 text-red-600">
+                <Users size={19} />
               </span>
-              <h2 className="text-[15px] font-semibold text-[#050505]">
+              <h2 className="text-base font-semibold tracking-tight text-[#050505] sm:text-[17px]">
                 {isAdmin ? "Company tracker" : `${department} team`}
               </h2>
             </div>
@@ -307,7 +316,7 @@ export default function Tracker() {
               <select
                 value={deptFilter}
                 onChange={(e) => setDeptFilter(e.target.value)}
-                className="rounded-[12px] border border-black/[0.08] bg-white px-3 py-2 text-[13px] font-medium text-[#050505] outline-none"
+                className="rounded-2xl border border-black/[0.08] bg-white px-4 py-2.5 text-[13px] font-medium text-[#050505] shadow-sm outline-none transition focus:border-red-500"
               >
                 <option value="ALL">All departments</option>
                 {departments.map((d) => (
@@ -320,28 +329,33 @@ export default function Tracker() {
           </div>
 
           {visibleEntries.length === 0 ? (
-            <div className="rounded-[18px] border border-dashed border-black/15 p-8 text-center text-sm text-black/45">
-              No one has written anything for this day yet.
+            <div className="flex flex-col items-center gap-4 rounded-[28px] border border-dashed border-black/15 bg-white/60 px-6 py-14 text-center">
+              <span className="grid h-14 w-14 place-items-center rounded-2xl bg-black/[0.04] text-black/35">
+                <Users size={22} />
+              </span>
+              <p className="text-sm text-black/45">No one has written anything for this day yet.</p>
             </div>
           ) : (
-            <div className="grid gap-4 sm:grid-cols-2">
+            <div className="grid gap-5 sm:grid-cols-2">
               {visibleEntries.map((e) => (
-                <article key={e.id} className={`${card} p-4`}>
-                  <header className="mb-3 flex items-center gap-3">
-                    <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-black/[0.05] text-sm font-bold text-[#050505]">
+                <article key={e.id} className={`${card} p-5 sm:p-6`}>
+                  <header className="mb-4 flex items-center gap-3.5">
+                    <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-black/[0.05] text-sm font-bold text-[#050505]">
                       {String(e.userName || "?").charAt(0).toUpperCase()}
                     </span>
                     <div className="min-w-0 flex-1 leading-tight">
-                      <p className="truncate text-[13.5px] font-semibold text-[#050505]">
+                      <p className="truncate text-[14.5px] font-semibold text-[#050505]">
                         {e.userName}
                       </p>
-                      <p className="truncate text-[11.5px] text-black/45">
+                      <p className="mt-0.5 truncate text-[12px] text-black/45">
                         {e.department} · {sentenceCase(e.role)}
                       </p>
                     </div>
-                    <span className="text-[11px] text-black/40">{timeOf(e.updatedAt)}</span>
+                    <span className="rounded-full bg-black/[0.04] px-2.5 py-1 text-[11px] font-medium text-black/45">
+                      {timeOf(e.updatedAt)}
+                    </span>
                   </header>
-                  <p className="whitespace-pre-wrap break-words text-[13.5px] leading-relaxed text-black/80">
+                  <p className="whitespace-pre-wrap break-words border-t border-black/[0.06] pt-4 text-[14px] leading-[1.75] text-black/80">
                     {e.text}
                   </p>
                 </article>

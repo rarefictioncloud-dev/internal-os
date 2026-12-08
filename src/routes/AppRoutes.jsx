@@ -23,6 +23,7 @@ import Notes from "../pages/Notes";
 import Library from "../pages/Library";
 import Profile from "../pages/Profile";
 import Bills from "../pages/Bills";
+import Announcements from "../pages/announcements";
 
 // Department Performance
 import HRPerformance from "../pages/HRPerformance";
@@ -332,6 +333,21 @@ function AppRoutes() {
             <ProtectedRoute>
               <AppLayout>
                 <Messages />
+              </AppLayout>
+            </ProtectedRoute>
+          }
+        />
+
+        {/* =====================================================
+            ANNOUNCEMENTS
+            ===================================================== */}
+
+        <Route
+          path="/announcements"
+          element={
+            <ProtectedRoute>
+              <AppLayout>
+                <Announcements />
               </AppLayout>
             </ProtectedRoute>
           }

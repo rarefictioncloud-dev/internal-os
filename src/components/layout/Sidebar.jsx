@@ -1,6 +1,6 @@
 import {
   BarChart3, Bell, BookOpen, BriefcaseBusiness, CalendarDays, CalendarOff, CheckSquare, ClipboardCheck, Clock3, FileText, FolderKanban,
-  Gamepad2, Home, ListChecks, LogOut, MessageSquare, NotebookPen, Receipt, Users, X,
+  Gamepad2, Home, ListChecks, LogOut, Megaphone, MessageSquare, NotebookPen, Receipt, Users, X,
 } from "lucide-react";
 import { NavLink, useNavigate } from "react-router-dom";
 import { useEffect, useRef, useState } from "react";
@@ -16,97 +16,9 @@ const MESSAGE_LOOKBACK = 500;
 
 const groups = (role, department) => {
   const normalizedRole = String(role || "").trim().toUpperCase();
-  const normalizedDepartment = String(department || "").trim().toUpperCase();
-
-  const isLeadershipViewer = ["CEO", "COO", "HR"].includes(normalizedRole);
-
-  // Department names are normalized here so the sidebar works whether
-  // the user profile stores the department in title case or uppercase.
-  const isSalesTeam = normalizedDepartment === "SALES";
-
-  const isProductionTeam =
-    normalizedDepartment === "PRODUCTION";
-
-  const isITPortalTeam = [
-    "TECH",
-    "IT",
-    "IT / PORTAL ADMIN",
-    "IT/PORTAL ADMIN",
-    "PORTAL ADMIN",
-    "IT ADMIN",
-  ].includes(normalizedDepartment);
-
-  const isContentWriterTeam = [
-    "CONTENT WRITER",
-    "CONTENT WRITING",
-    "CONTENT",
-  ].includes(normalizedDepartment);
-
-  const isSocialMediaTeam = [
-    "SOCIAL MEDIA",
-    "SOCIAL MEDIA / ACCOUNT MANAGEMENT",
-    "SOCIAL MEDIA/ACCOUNT MANAGEMENT",
-    "ACCOUNT MANAGEMENT",
-    "SOCIAL",
-  ].includes(normalizedDepartment);
-
-  const isPostProductionTeam = [
-    "POST PRODUCTION",
-    "POST-PRODUCTION",
-    "POSTPRODUCTION",
-    "POST PRODUCTION / EDITING",
-    "EDITING",
-  ].includes(normalizedDepartment);
-
-  const canViewDepartmentAnalysis =
-    isLeadershipViewer ||
-    isSalesTeam ||
-    isProductionTeam ||
-    isITPortalTeam ||
-    isContentWriterTeam ||
-    isSocialMediaTeam ||
-    isPostProductionTeam;
-
-  const departmentAnalysisItems = [
-    ...(
-      isLeadershipViewer
-        ? [["HR Deck Update", "/hr-performance", BarChart3]]
-        : []
-    ),
-    ...(
-      isLeadershipViewer || isSalesTeam
-        ? [["Sales Performance Deck", "/sales-performance", BarChart3]]
-        : []
-    ),
-    ...(
-      isLeadershipViewer || isProductionTeam
-        ? [["Production Performance Deck", "/production-performance", BarChart3]]
-        : []
-    ),
-    ...(
-      isLeadershipViewer || isITPortalTeam
-        ? [["IT / Portal Admin Performance", "/it-portal-admin-performance", BarChart3]]
-        : []
-    ),
-    ...(
-      isLeadershipViewer || isContentWriterTeam
-        ? [["Content Writer Performance", "/content-writer-performance", BarChart3]]
-        : []
-    ),
-    ...(
-      isLeadershipViewer || isSocialMediaTeam
-        ? [["Social Media Performance", "/social-media-performance", BarChart3]]
-        : []
-    ),
-    ...(
-      isLeadershipViewer || isPostProductionTeam
-        ? [["Post Production Performance", "/post-production-performance", BarChart3]]
-        : []
-    ),
-  ];
 
   return [
-    ["WORK", [["Home", "/", Home], ["Tasks", "/tasks", CheckSquare], ["Daily Tracker", "/tracker", ListChecks], ["Leaves", "/leaves", CalendarOff], ["Messages", "/messages", MessageSquare], ["Notes", "/notes", NotebookPen], ["Stress Buster", "/games", Gamepad2]]],
+    ["WORK", [["Home", "/", Home], ["Tasks", "/tasks", CheckSquare], ["Daily Tracker", "/tracker", ListChecks], ["Leaves", "/leaves", CalendarOff], ["Messages", "/messages", MessageSquare], ["Announcements", "/announcements", Megaphone], ["Notes", "/notes", NotebookPen], ["Stress Buster", "/games", Gamepad2]]],
     ["PRODUCTION", [
       ...(["CEO", "COO", "MANAGER", "HR", "LEAD"].includes(normalizedRole) ? [["Clients", "/clients", FolderKanban]] : []),
       ["Deliverables", "/deliverables", FileText],
@@ -119,9 +31,6 @@ const groups = (role, department) => {
     ["BILLS", [
       ["Bills", "/bills", Receipt],
     ]],
-    ...(canViewDepartmentAnalysis && departmentAnalysisItems.length
-      ? [["DEPARTMENT ANALYSIS", departmentAnalysisItems]]
-      : []),
   ];
 };
 

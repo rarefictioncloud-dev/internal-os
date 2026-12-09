@@ -278,7 +278,7 @@ export default function Calendar() {
           <div>
             <p className="mb-1 text-sm font-medium text-slate-500">Planning</p>
             <h1 className="text-3xl font-semibold tracking-tight text-slate-950">Calendar</h1>
-            <p className="mt-2 text-sm text-slate-500">Shoots, tasks, client deliveries and company holidays in one place — updated live.</p>
+            <p className="mt-2 text-sm text-slate-500"></p>
           </div>
           {canAdd && (
             <button type="button" onClick={() => openForm(calendar === "SHOOTS" ? "SHOOT" : "HOLIDAY")} className="inline-flex h-10 items-center gap-2 rounded-xl bg-slate-950 px-4 text-sm font-bold text-white hover:bg-slate-800">

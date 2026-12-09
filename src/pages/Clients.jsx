@@ -387,7 +387,7 @@ function Clients() {
             </h1>
 
             <p className="mt-1 text-[14px] text-slate-500">
-              View client relationships and production contacts. Client onboarding is restricted to HR, CEO and COO.
+              
             </p>
           </div>
 

@@ -575,7 +575,7 @@ export default function Bills() {
               </h1>
               <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-500">
                 {isCEO
-                  ? "Review expense bills submitted by employees, managers, HR, and leads."
+                  ? ""
                   : "Upload your expense bills with a clear note. Only the CEO can approve or reject submissions."}
               </p>
             </div>

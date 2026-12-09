@@ -17,7 +17,7 @@ import {
 import { db } from "../firebase/config";
 import { useAuth } from "../context/AuthContext";
 
-const PLAY_MINUTES = 5;
+const PLAY_MINUTES = 3;
 const PLAY_TIME = PLAY_MINUTES * 60 * 1000;
 const COOLDOWN = 2 * 60 * 60 * 1000;
 

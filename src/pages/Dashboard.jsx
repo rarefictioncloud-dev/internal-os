@@ -12,7 +12,19 @@ import {
   Send,
   X,
 } from "lucide-react";
-import { collection, doc, limit, onSnapshot, query, serverTimestamp, updateDoc, where } from "firebase/firestore";
+import {
+  Timestamp,
+  collection,
+  doc,
+  getDoc,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  updateDoc,
+  where,
+} from "firebase/firestore";
+import { getAuth, signOut } from "firebase/auth";
 import { useNavigate } from "react-router-dom";
 import { db } from "../firebase/config";
 import { useAuth } from "../context/AuthContext";
@@ -27,8 +39,14 @@ const formatTime = (value) => {
 };
 
 // Visual reference only — used to draw the day-progress ring/bar in the hero.
-// Does not affect shift timing, attendance records, or the 5:30 PM close rule.
-const STANDARD_DAY_MS = 8.5 * 60 * 60 * 1000;
+// Company timing is 8:30 AM – 5:30 PM (9 hours). Employees log in from 8:30 AM
+// and can log off whenever they want; the exact logout time is recorded.
+// Does not affect shift timing or attendance records.
+const STANDARD_DAY_MS = 9 * 60 * 60 * 1000;
+
+// How many previous days are checked for a shift that was never closed
+// (for example the browser was shut before midnight).
+const STALE_SHIFT_LOOKBACK_DAYS = 3;
 
 // Roles that get the manager layout. Everyone else gets the employee layout.
 const MANAGER_ROLES = ["CEO", "COO", "MANAGER", "ADMIN", "CO-FOUNDER", "TEAM LEAD"];
@@ -42,6 +60,38 @@ const normStatus = (s) => String(s || "").toUpperCase().trim().replace(/[\s-]+/g
 
 const dateKeyOf = (date) =>
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+
+// Firestore Timestamp / Date / string / number -> milliseconds (0 if missing).
+const toMs = (value) => {
+  if (!value) return 0;
+  if (typeof value === "number") return value;
+  if (typeof value?.toMillis === "function") return value.toMillis();
+  const parsed = new Date(value).getTime();
+  return Number.isNaN(parsed) ? 0 : parsed;
+};
+
+/**
+ * Ends an attendance record at a given moment (endMs).
+ * - active / paused are switched off
+ * - logoutAt is the given moment
+ * - a pause that was still running is counted up to that same moment
+ * After the shift's midnight cutoff this is exactly the write the
+ * Firestore rules still allow (active false, paused false).
+ */
+const closeAttendance = (ref, data, endMs) => {
+  const pausedAt = toMs(data?.pausedAt);
+  const extraPause =
+    data?.paused === true && pausedAt ? Math.max(0, endMs - pausedAt) : 0;
+
+  return updateDoc(ref, {
+    active: false,
+    paused: false,
+    pausedAt: null,
+    logoutAt: Timestamp.fromMillis(endMs),
+    totalPausedMs: Number(data?.totalPausedMs || 0) + extraPause,
+    updatedAt: serverTimestamp(),
+  });
+};
 
 // Presentation helper: turn a task's dueDate (string or Firestore Timestamp) into a Date.
 const getDueDate = (task) => {
@@ -253,56 +303,63 @@ export default function Dashboard() {
 
   /*
    * Shift rules:
+   * - Company timing starts at 8:30 AM; the employee logs in from then.
    * - Logout ends the active shift through useEndShiftLogout before sign-out.
-   * - Every day has its own attendance document.
-   * - Any active/paused shift is hard-closed at 5:30 PM local time.
-   * - The timer cannot continue beyond the stored logout time or 5:30 PM.
+   *   The employee can log off at any time they want and that exact time is
+   *   recorded as logoutAt.
+   * - Every day has its own attendance document, so attendance resets at
+   *   midnight (12:00 AM) every day.
+   * - AUTO LOGOUT AT 12:00 AM: any shift still active/paused at midnight is
+   *   closed automatically (logoutAt = 11:59:59 PM of that day, a running
+   *   pause is counted up to that moment) and the person is signed out.
+   * - If the portal was not open at midnight (browser closed, laptop asleep
+   *   or off), the unclosed shift is closed the next time the dashboard
+   *   opens (see the catch-up effect below).
+   * - The timer cannot continue beyond the stored logout time or midnight.
    */
   useEffect(() => {
     if (!uid || !onShift) return undefined;
 
     const now = new Date();
+    // Next local midnight (12:00 AM) = end of today's shift day.
     const shiftEnd = new Date(
       now.getFullYear(),
       now.getMonth(),
-      now.getDate(),
-      17,
-      30,
+      now.getDate() + 1,
+      0,
+      0,
       0,
       0
     );
-    const today =
-      `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-` +
-      `${String(now.getDate()).padStart(2, "0")}`;
+    const today = dateKeyOf(now);
     const attendanceRef = doc(db, "attendance", `${uid}_${today}`);
 
     const closeShift = async () => {
+      // 1) End the shift at 11:59:59 PM of its own day.
       try {
-        const data = shift.data || {};
-        const pausedAt =
-          typeof data.pausedAt?.toMillis === "function"
-            ? data.pausedAt.toMillis()
-            : data.pausedAt
-              ? new Date(data.pausedAt).getTime()
-              : 0;
-
-        const extraPause =
-          status === "paused" && pausedAt
-            ? Math.max(0, Date.now() - pausedAt)
-            : 0;
-
-        await updateDoc(attendanceRef, {
-          active: false,
-          paused: false,
-          pausedAt: null,
-          logoutAt: serverTimestamp(),
-          totalPausedMs: Number(data.totalPausedMs || 0) + extraPause,
-          updatedAt: serverTimestamp(),
-        });
+        await closeAttendance(attendanceRef, shift.data || {}, shiftEnd.getTime() - 1000);
       } catch (err) {
         if (err?.code !== "not-found") {
-          console.error("5:30 PM shift close:", err);
+          console.error("Midnight shift close:", err);
         }
+      }
+
+      // 2) Best effort: show the person as offline.
+      try {
+        await updateDoc(doc(db, "users", uid), {
+          presenceStatus: "offline",
+          presenceUpdatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        console.error("Midnight presence update:", err);
+      }
+
+      // 3) Sign out. Any shift that could not be closed above is closed by
+      //    the catch-up effect the next time this person opens the portal.
+      try {
+        await signOut(getAuth());
+      } catch (err) {
+        console.error("Midnight sign-out:", err);
       }
     };
 
@@ -316,6 +373,60 @@ export default function Dashboard() {
     const timer = window.setTimeout(closeShift, delay + 250);
     return () => window.clearTimeout(timer);
   }, [uid, onShift, status, shift.data]);
+
+  /*
+   * Catch-up: close shifts of previous days that were never closed.
+   * Happens when the portal was not open at midnight. The logout time is set
+   * to 11:59:59 PM of that day, so the sheet shows the correct date and the
+   * worked time stops at midnight. Runs once when the dashboard opens.
+   */
+  useEffect(() => {
+    if (!uid) return undefined;
+
+    let cancelled = false;
+
+    const closeStaleShifts = async () => {
+      for (let back = 1; back <= STALE_SHIFT_LOOKBACK_DAYS; back += 1) {
+        if (cancelled) return;
+
+        const day = new Date();
+        day.setHours(0, 0, 0, 0);
+        day.setDate(day.getDate() - back);
+
+        const key = dateKeyOf(day);
+        const dayEnd = new Date(
+          day.getFullYear(),
+          day.getMonth(),
+          day.getDate() + 1,
+          0,
+          0,
+          0,
+          0
+        ).getTime();
+
+        try {
+          const ref = doc(db, "attendance", `${uid}_${key}`);
+          const snap = await getDoc(ref);
+          if (!snap.exists()) continue;
+
+          const data = snap.data() || {};
+          if (data.active !== true && data.paused !== true) continue;
+
+          await closeAttendance(ref, data, dayEnd - 1000);
+        } catch (err) {
+          if (err?.code !== "not-found") {
+            console.error(`Stale shift close (${key}):`, err);
+          }
+        }
+      }
+    };
+
+    closeStaleShifts();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [uid]);
 
   useEffect(() => {
     if (!uid) return;
@@ -457,10 +568,10 @@ export default function Dashboard() {
   }
 
   const focusNote = {
-    working: "Working now · ends 5:30 PM",
+    working: "Working now ",
     paused: "Resuming shift…",
     completed: "Shift completed",
-    closed: "Shift hours end at 5:30 PM",
+    closed: "Shift resets at midnight",
   }[status] || "Starting shift…";
 
   const displayName =
@@ -870,7 +981,7 @@ export default function Dashboard() {
               <p className="text-[11px] text-white/55">Working Hours</p>
               <p className="mt-1 text-lg font-bold tracking-tight text-white sm:text-xl">
                 {workedHours}h {String(workedMins).padStart(2, "0")}m
-                <span className="text-xs font-medium text-white/45"> / 8h 30m</span>
+                <span className="text-xs font-medium text-white/45"> / 9h 00m</span>
               </p>
               <div className="mt-3.5 h-1.5 overflow-hidden rounded-full bg-white/15">
                 <div

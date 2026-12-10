@@ -5,15 +5,12 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-
     "build": "vite build && shx cp dist/index.html dist/404.html",
     "build:rareit": "npm run build",
     "build:github": "vite build --mode github && shx cp dist/index.html dist/404.html",
-
     "lint": "oxlint",
     "preview": "vite preview",
     "preview:github": "vite preview --mode github",
-
     "predeploy": "npm run build:github",
     "deploy": "gh-pages -d dist"
   },
@@ -21,6 +18,7 @@
     "@react-three/drei": "^10.7.8",
     "@react-three/fiber": "^9.7.0",
     "@tailwindcss/vite": "^4.3.3",
+    "exceljs": "^4.4.0",
     "firebase": "^12.18.0",
     "lucide-react": "^1.42.0",
     "react": "19.2.8",

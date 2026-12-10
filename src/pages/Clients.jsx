@@ -26,8 +26,11 @@ import {
 import { db } from "../firebase/config";
 import { useAuth } from "../context/AuthContext";
 
-const CLIENT_CREATE_ROLES = ["CEO", "COO", "HR"];
-const CLIENT_MANAGE_ROLES = ["CEO", "COO", "MANAGER", "HR"];
+// Only CEO / COO can onboard (create) clients — same as the Firestore rules.
+const CLIENT_CREATE_ROLES = ["CEO", "COO"];
+// Only CEO / COO can edit or archive clients — same as the Firestore rules.
+// (CEO alone can delete permanently, see canDeleteClients below.)
+const CLIENT_MANAGE_ROLES = ["CEO", "COO"];
 
 const STATUS_OPTIONS = [
   { value: "ACTIVE", label: "Active" },
@@ -103,7 +106,7 @@ function statusClasses(status) {
 function Clients() {
   const { user, profile } = useAuth();
 
-  const role = profile?.role || "";
+  const role = String(profile?.role || "").toUpperCase().trim();
   const canCreateClients = CLIENT_CREATE_ROLES.includes(role);
   const canManageClients = CLIENT_MANAGE_ROLES.includes(role);
   const canDeleteClients = role === "CEO";
@@ -240,7 +243,7 @@ function Clients() {
       setError(
         editingClient
           ? "You do not have permission to edit clients."
-          : "Only HR, CEO or COO can onboard new clients."
+          : "Only CEO or COO can onboard new clients."
       );
       return;
     }
@@ -298,7 +301,7 @@ function Clients() {
 
       if (err?.code === "permission-denied") {
         setError(
-          "Firebase denied this action. Make sure you are signed in with an active CEO, COO, MANAGER or HR profile and that the latest Firestore rules are published."
+          "Firebase denied this action. Make sure you are signed in with an active CEO or COO profile and that the latest Firestore rules are published."
         );
       } else {
         setError(
@@ -512,12 +515,12 @@ function Clients() {
               </h2>
 
               <p className="mt-1 max-w-md text-[13px] leading-5 text-slate-500">
-                {canManageClients
+                {canCreateClients
                   ? "Start by onboarding your first client and keep the production relationship in one place."
                   : "Clients will appear here once they have been onboarded."}
               </p>
 
-              {canManageClients &&
+              {canCreateClients &&
                 !search &&
                 statusFilter === "ALL" && (
                   <button

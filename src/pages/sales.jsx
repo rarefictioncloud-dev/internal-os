@@ -19,7 +19,9 @@ const FIELDS = [
   { key: "website", label: "Website" },
   { key: "linkedin", label: "LinkedIn" },
   { key: "source", label: "Source" },
-  { key: "dealStage", label: "Deal stage", type: "select", required: true },
+  { key: "dealStage", label: "Deal stage", type: "select", required: true, empty: "Select a stage" },
+  { key: "reschedule", label: "Reschedule", type: "select", options: ["Yes"], empty: "No" },
+  { key: "rescheduleDate", label: "Reschedule date", type: "date" },
   { key: "summary", label: "Summary", type: "textarea" },
 ];
 
@@ -36,11 +38,22 @@ const EMPTY = Object.fromEntries(FIELDS.map((f) => [f.key, ""]));
 
 // Order of the fields below the account name and summary in the pop-up.
 const GRID = [
-  "date", "dealStage", "name", "designation", "contactNumber", "email",
+  "date", "dealStage", "reschedule", "rescheduleDate", "name", "designation", "contactNumber", "email",
   "lineOfBusiness", "pitch", "website", "linkedin", "source",
 ];
 
 const showDate = (d) => (d ? d.split("-").reverse().join("-") : "");
+
+// Today as YYYY-MM-DD in local time.
+const todayKey = () => new Date().toLocaleDateString("en-CA");
+const reminderKey = (uid, r) => `sales-reminder-${uid}-${r.id}-${r.rescheduleDate}-${todayKey()}`;
+const wasDismissed = (key) => {
+  try {
+    return window.localStorage.getItem(key) === "yes";
+  } catch {
+    return false;
+  }
+};
 
 const css = `
 .sales,.lead-overlay{--bg:#f2f2f7;--card:#fff;--text:#000;--muted:#6c6c70;--line:rgba(60,60,67,.14);--fill:rgba(118,118,128,.12);--blue:#007aff;color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",sans-serif;-webkit-font-smoothing:antialiased;-webkit-tap-highlight-color:transparent}
@@ -106,6 +119,14 @@ const css = `
 .sales-head{flex-direction:column;align-items:stretch}
 .sales-filters{grid-template-columns:minmax(0,1fr)}
 }
+.sales select,.lead-card select{-webkit-appearance:none;appearance:none;cursor:pointer;padding-right:38px!important;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' fill='none' stroke='%23007aff' stroke-width='2'%3E%3Cpath d='M1 1l5 5 5-5'/%3E%3C/svg%3E")!important;background-repeat:no-repeat!important;background-position:right 14px center!important;transition:box-shadow .15s,background-color .15s}
+.sales select:hover,.lead-card select:hover{background-color:#e5f1ff}
+.sales select:focus,.sales select.active,.lead-card select:focus{outline:0;background-color:#e5f1ff;box-shadow:inset 0 0 0 2px #007aff}
+.sales option,.lead-card option{background:#fff;color:#000}
+.lead-card input:disabled{background:#f1f5f9;color:#94a3b8}
+.lead-actions{display:flex;gap:10px;margin-top:20px}
+.lead-actions button{flex:1}
+.lead-later{height:44px;border:1px solid #e2e8f0;border-radius:14px;background:#fff;color:#0b1220}
 .lead-overlay{position:fixed;inset:0;z-index:80;display:flex;overflow-y:auto;padding:16px;background:rgba(15,23,42,.38);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px)}
 .lead-card{margin:auto;width:100%;max-width:576px;padding:24px;background:#fff;color:#0b1220;border-radius:24px;box-shadow:0 30px 70px -20px rgba(0,0,0,.4)}
 .lead-head{display:flex;justify-content:space-between;gap:12px;margin-bottom:24px}
@@ -142,7 +163,16 @@ export default function Sales() {
   const [error, setError] = useState("");
   const [loadError, setLoadError] = useState("");
 
+  const [dismissed, setDismissed] = useState([]);
+  const [, setClock] = useState(0);
+
   useEffect(() => onAuthStateChanged(getAuth(), setUser), []);
+
+  // Re-check every minute so reminders appear if the page stays open overnight.
+  useEffect(() => {
+    const timer = window.setInterval(() => setClock((n) => n + 1), 60000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     if (user === undefined) return;
@@ -191,6 +221,28 @@ export default function Sales() {
     setForm(values);
   };
 
+  // First open lead whose reschedule date has arrived (Sales team only).
+  const due = canEdit && (rows || []).find(
+    (r) =>
+      r.reschedule === "Yes" &&
+      r.rescheduleDate &&
+      r.rescheduleDate <= todayKey() &&
+      !String(r.dealStage).startsWith("Closed") &&
+      !dismissed.includes(reminderKey(user.uid, r)) &&
+      !wasDismissed(reminderKey(user.uid, r))
+  );
+
+  // Hides a reminder until tomorrow.
+  const dismiss = (row) => {
+    const key = reminderKey(user.uid, row);
+    try {
+      window.localStorage.setItem(key, "yes");
+    } catch (e) {
+      console.error("Unable to save reminder state:", e);
+    }
+    setDismissed((list) => [...list, key]);
+  };
+
   const save = async (e) => {
     e.preventDefault();
     if (!canEdit) return;
@@ -199,6 +251,7 @@ export default function Sales() {
     setError("");
     const data = {
       ...Object.fromEntries(FIELDS.map((f) => [f.key, form[f.key].trim()])),
+      rescheduleDate: form.reschedule === "Yes" ? form.rescheduleDate : "",
       updatedBy: user.uid,
       updatedByName: profile.name,
       updatedAt: serverTimestamp(),
@@ -226,7 +279,10 @@ export default function Sales() {
   // Shared settings for every input in the pop-up.
   const inputProps = (key) => ({
     value: form[key],
-    required: FIELDS.find((f) => f.key === key).required,
+    required:
+      FIELDS.find((f) => f.key === key).required ||
+      (key === "rescheduleDate" && form.reschedule === "Yes"),
+    disabled: key === "rescheduleDate" && form.reschedule !== "Yes",
     maxLength: key === "summary" ? 3000 : 200,
     onChange: (e) => setForm({ ...form, [key]: e.target.value }),
   });
@@ -251,7 +307,7 @@ export default function Sales() {
 
   const cell = (row, key) => {
     const value = row[key] || "";
-    if (key === "date") return showDate(value);
+    if (key === "date" || key === "rescheduleDate") return showDate(value);
     if (key === "dealStage" && value)
       return <span className={`sales-chip tone-${TONES[value] || "gray"}`}>{value}</span>;
     if ((key === "website" || key === "linkedin") && /^https?:\/\//i.test(value))
@@ -301,8 +357,8 @@ export default function Sales() {
                         <span>{f.label} {f.required && <span className="lead-req">*</span>}</span>
                         {f.type === "select" ? (
                           <select {...inputProps(key)}>
-                            <option value="">Select a stage</option>
-                            {STAGES.map((s) => <option key={s} value={s}>{s}</option>)}
+                            <option value="">{f.empty}</option>
+                            {(f.options || STAGES).map((s) => <option key={s} value={s}>{s}</option>)}
                           </select>
                         ) : (
                           <input type={f.type || "text"} {...inputProps(key)} />
@@ -322,6 +378,22 @@ export default function Sales() {
           document.body
         )}
 
+        {due && !form && createPortal(
+          <div className="lead-overlay">
+            <div className="lead-card" role="alertdialog" aria-modal="true" aria-labelledby="reminder-title">
+              <p className="lead-kicker">Rescheduled for {showDate(due.rescheduleDate)}</p>
+              <h2 id="reminder-title">{due.account}</h2>
+              <p className="lead-sub">{[due.dealStage, due.name, due.contactNumber, due.email].filter(Boolean).join(", ")}</p>
+              {due.summary && <p>{due.summary}</p>}
+              <div className="lead-actions">
+                <button type="button" className="lead-later" onClick={() => dismiss(due)}>Remind me tomorrow</button>
+                <button type="button" className="lead-submit" onClick={() => { dismiss(due); openForm(due); }}>Update lead</button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
         <div className="sales-filters">
           <label className="sales-filter-search">
             Search
@@ -329,7 +401,7 @@ export default function Sales() {
           </label>
           <label>
             Deal stage
-            <select value={stage} onChange={(e) => setStage(e.target.value)}>
+            <select className={stage ? "active" : ""} value={stage} onChange={(e) => setStage(e.target.value)}>
               <option value="">All stages ({(rows || []).length})</option>
               {STAGES.map((s) => (
                 <option key={s} value={s}>{s} ({countFor(s)})</option>

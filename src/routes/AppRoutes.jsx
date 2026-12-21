@@ -24,6 +24,7 @@ import Library from "../pages/Library";
 import Profile from "../pages/Profile";
 import Bills from "../pages/Bills";
 import Announcements from "../pages/announcements";
+import Sales from "../pages/sales";
 
 // Department Performance
 import HRPerformance from "../pages/HRPerformance";
@@ -68,6 +69,21 @@ function AppRoutes() {
             <ProtectedRoute>
               <AppLayout>
                 <Dashboard />
+              </AppLayout>
+            </ProtectedRoute>
+          }
+        />
+
+        {/* =====================================================
+            SALES LEADS (Sales team and CEO)
+            ===================================================== */}
+
+        <Route
+          path="/sales"
+          element={
+            <ProtectedRoute>
+              <AppLayout>
+                <Sales />
               </AppLayout>
             </ProtectedRoute>
           }

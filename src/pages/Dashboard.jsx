@@ -290,8 +290,39 @@ export default function Dashboard() {
 
   // Shift starts automatically as soon as the authenticated user reaches the dashboard.
   // The hook remains the single source of truth for today's attendance and timer.
-  const shift = useShift(uid, profile?.name || user?.displayName, { control: true, tick: true });
-  const { status, worked } = shift;
+  const sessionKey = `${uid}_${dateKeyOf(new Date())}`;
+  const [pressedKey, setPressedKey] = useState("");
+  // Only a press of the Login button counts; it is remembered for today on this browser.
+  let saved = false;
+  try {
+    saved = window.localStorage.getItem(`rfm-login-${sessionKey}`) === "yes";
+  } catch (storageError) {
+    console.error("Unable to load login state:", storageError);
+  }
+  // Read-only check, so a finished shift shows as completed without pressing Login.
+  const [completedKey, setCompletedKey] = useState("");
+  useEffect(() => {
+    if (!uid) return undefined;
+    return onSnapshot(
+      doc(db, "attendance", sessionKey),
+      (snap) => setCompletedKey(snap.data()?.active === false ? sessionKey : ""),
+      (err) => console.error("Attendance check:", err)
+    );
+  }, [uid, sessionKey]);
+  const started = Boolean(uid) && (saved || pressedKey === sessionKey || completedKey === sessionKey);
+  const pressLogin = () => {
+    try {
+      window.localStorage.setItem(`rfm-login-${sessionKey}`, "yes");
+    } catch (storageError) {
+      console.error("Unable to save login state:", storageError);
+    }
+    setPressedKey(sessionKey);
+  };
+
+  // The hook gets no uid until Login is pressed, so it cannot start the clock.
+  const shift = useShift(started ? uid : undefined, profile?.name || user?.displayName, { control: true, tick: true });
+  const status = started ? shift.status : "idle";
+  const worked = started ? shift.worked || 0 : 0;
   const onShift = status === "working" || status === "paused";
 
   const [tasks, setTasks] = useState([]);
@@ -572,7 +603,7 @@ export default function Dashboard() {
     paused: "Resuming shift…",
     completed: "Shift completed",
     closed: "Shift resets at midnight",
-  }[status] || "Starting shift…";
+  }[status] || (started ? "Starting shift…" : "Press Login to start");
 
   const displayName =
     profile?.name ||
@@ -911,6 +942,21 @@ export default function Dashboard() {
           </p>
 
           <div className="mt-7 flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              disabled={started}
+              onClick={pressLogin}
+              className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-red-600 px-6 text-xs font-semibold text-white transition hover:bg-red-500 disabled:bg-white/15 disabled:text-white/60"
+            >
+              <Clock size={14} />
+              {status === "completed"
+                ? "Shift completed"
+                : status === "working" || status === "paused"
+                  ? "Logged in"
+                  : started
+                    ? "Starting…"
+                    : "Login"}
+            </button>
             {isManager && (
               <button
                 type="button"
@@ -955,7 +1001,7 @@ export default function Dashboard() {
                     ? "Completed"
                     : status === "closed"
                       ? "Closed"
-                      : "Starting…"}
+                      : started ? "Starting…" : "Not logged in"}
             </span>
             {onShift && (
               <button

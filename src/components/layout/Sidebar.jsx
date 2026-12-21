@@ -1,6 +1,6 @@
 import {
   BarChart3, Bell, BookOpen, BriefcaseBusiness, CalendarDays, CalendarOff, CheckSquare, ClipboardCheck, Clock3, FileText, FolderKanban,
-  Gamepad2, Home, ListChecks, LogOut, Megaphone, MessageSquare, NotebookPen, Receipt, Users, X,
+  Gamepad2, Home, ListChecks, LogOut, Megaphone, MessageSquare, NotebookPen, Receipt, TrendingUp, Users, X,
 } from "lucide-react";
 import { NavLink, useNavigate } from "react-router-dom";
 import { useEffect, useRef, useState } from "react";
@@ -241,8 +241,11 @@ export default function Sidebar({ mobileMenuOpen = false, setMobileMenuOpen = ()
   /* ---------------- ROLE BASED NAVIGATION ---------------- */
   const can = (roles) => roles.includes(role);
   const isProductionHead = role === "MANAGER" && profile?.department === "Production";
+  // Sales page: Sales team and CEO only.
+  const canViewSales = role === "CEO" || profile?.department === "Sales";
   const sections = [
     ...groups(role, profile?.department),
+    ["SALES", canViewSales ? [["Sales", "/sales", TrendingUp]] : []],
     ["MANAGEMENT", [
       ...(can(["CEO", "COO", "HR"]) ? [["Approvals", "/approvals", ClipboardCheck]] : []),
       ...(can(["CEO", "COO", "HR"]) ? [["Team", "/team", Users]] : []),

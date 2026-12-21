@@ -7,9 +7,10 @@ import { auth, db } from "../firebase/config";
 export const dayKey = (d = new Date()) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
+// The shift day ends at 11:59:59 PM.
 export const shiftEndMs = (from = Date.now()) => {
   const d = new Date(from);
-  d.setHours(17, 30, 0, 0);
+  d.setHours(23, 59, 59, 0);
   return d.getTime();
 };
 
@@ -37,7 +38,16 @@ function learnOffset(snap) {
 
 const attendanceDoc = (uid, day = dayKey()) => doc(db, "attendance", `${uid}_${day}`);
 
-// Worked time: stops at logout / shift end, and never counts after 5:30 PM.
+// True once the Login button was pressed for this day (saved by Dashboard.jsx).
+const loginPressed = (uid, day) => {
+  try {
+    return window.localStorage.getItem(`rfm-login-${uid}_${day}`) === "yes";
+  } catch {
+    return false;
+  }
+};
+
+// Worked time: stops at logout / shift end, and never counts after 11:59 PM.
 export function workedMs(a, now = serverNow()) {
   const login = toMs(a?.loginAt);
   if (!login) return 0;
@@ -53,7 +63,7 @@ export function workedMs(a, now = serverNow()) {
   return Math.max(0, stop - login - Number(a.totalPausedMs || 0));
 }
 
-// Close the shift now. Anything after 5:30 PM (or after an old pause) is not counted.
+// Close the shift now. Anything after 11:59 PM (or after an old pause) is not counted.
 function endPatch(a) {
   const now = serverNow();
   const end = shiftEndMs(toMs(a.loginAt) ?? now);
@@ -74,7 +84,7 @@ function endPatch(a) {
 // The one automatic write the controller should make for the current state, or null.
 function nextStep(a, { uid, name, day }) {
   if (!a) {
-    return serverNow() < shiftEndMs()
+    return loginPressed(uid, day) && serverNow() < shiftEndMs()
       ? [
           "start",
           {
@@ -120,7 +130,7 @@ function nextStep(a, { uid, name, day }) {
 }
 
 /* useShift(uid, name, { control, tick })
-   control: true → this instance performs auto start / 5:30 end (mount it ONCE, in the layout).
+   control: true → this instance performs start (after Login) / 11:59 PM end.
    tick: true → re-render every second for a live timer. */
 export function useShift(
   uid,
@@ -171,7 +181,7 @@ export function useShift(
     setError("");
   }, [day, uid]);
 
-  // Clock: every second for display, or one wake-up at 5:30 PM for the controller.
+  // Clock: every second for display, or one wake-up at 11:59 PM for the controller.
   useEffect(() => {
     if (tick) {
       const t = setInterval(() => setNow(serverNow()), 1000);

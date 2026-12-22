@@ -6,12 +6,15 @@ import {
   onSnapshot, query, orderBy, serverTimestamp,
 } from "firebase/firestore";
 
+const PITCHES = [
+  "Media", "App dev", "Web dev", "Process automation", "Custom software", "SAP",
+];
 // Columns match the sales sheet, in the same order.
 const FIELDS = [
   { key: "date", label: "Month", type: "date", required: true },
   { key: "account", label: "Account", required: true },
   { key: "lineOfBusiness", label: "Line of business" },
-  { key: "pitch", label: "Pitch" },
+  { key: "pitch", label: "Pitch", type: "select", options: PITCHES, empty: "Select a pitch" },
   { key: "name", label: "Name" },
   { key: "designation", label: "Designation" },
   { key: "contactNumber", label: "Contact number", type: "tel" },
@@ -71,7 +74,7 @@ const css = `
 .sales-count{margin:4px 0 0;font-size:15px;color:var(--muted)}
 .sales-add{flex:none;height:44px;padding:0 22px;border:0;border-radius:999px;background:var(--blue);color:#fff;font-weight:600!important;box-shadow:0 8px 20px -8px rgba(0,122,255,.6)}
 .sales-add:active{opacity:.7}
-.sales-filters{display:grid;grid-template-columns:minmax(0,2fr) repeat(2,minmax(0,1fr)) auto;gap:10px;align-items:end;margin-bottom:18px;padding:14px;background:var(--card);border-radius:18px}
+.sales-filters{display:grid;grid-template-columns:minmax(0,2fr) repeat(3,minmax(0,1fr)) auto;gap:10px;align-items:end;margin-bottom:18px;padding:14px;background:var(--card);border-radius:18px}
 .sales-filters label{display:flex;flex-direction:column;gap:6px;min-width:0;font-size:12px;color:var(--muted)}
 .sales-filters input,.sales-filters select{width:100%;min-width:0;height:40px;padding:0 12px;border:0;border-radius:11px;background:var(--fill);color:var(--text);font:inherit;font-size:16px}
 .sales-clear{height:40px;padding:0 10px;border:0;background:none;color:var(--blue)}
@@ -160,6 +163,7 @@ export default function Sales() {
   const [deleting, setDeleting] = useState(false);
   const [search, setSearch] = useState("");
   const [stage, setStage] = useState("");
+  const [pitch, setPitch] = useState("");
   const [day, setDay] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -227,6 +231,10 @@ export default function Sales() {
     );
     // An older value outside the list must be picked again.
     if (!STAGES.includes(values.dealStage)) values.dealStage = "";
+    // Older free-text pitches are matched to the list where possible, else kept as they are.
+    values.pitch =
+      PITCHES.find((p) => p.toLowerCase() === String(values.pitch).trim().toLowerCase()) ||
+      values.pitch;
     setOpenId(null);
     setConfirming(false);
     setForm(values);
@@ -318,15 +326,18 @@ export default function Sales() {
   const visible = (rows || []).filter(
     (r) =>
       (!stage || r.dealStage === stage) &&
+      (!pitch || r.pitch === pitch) &&
       (!day || r.date === day) &&
       (!term || FIELDS.some((f) => String(r[f.key] || "").toLowerCase().includes(term)))
   );
   const countFor = (s) => (rows || []).filter((r) => r.dealStage === s).length;
+  const countPitch = (p) => (rows || []).filter((r) => r.pitch === p).length;
 
-  const filtered = search || stage || day;
+  const filtered = search || stage || pitch || day;
   const clearFilters = () => {
     setSearch("");
     setStage("");
+    setPitch("");
     setDay("");
   };
 
@@ -371,6 +382,15 @@ export default function Sales() {
               <option value="">All stages ({(rows || []).length})</option>
               {STAGES.map((s) => (
                 <option key={s} value={s}>{s} ({countFor(s)})</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Pitch
+            <select className={pitch ? "active" : ""} value={pitch} onChange={(e) => setPitch(e.target.value)}>
+              <option value="">All pitches ({(rows || []).length})</option>
+              {PITCHES.map((p) => (
+                <option key={p} value={p}>{p} ({countPitch(p)})</option>
               ))}
             </select>
           </label>
@@ -492,7 +512,10 @@ export default function Sales() {
                         {f.type === "select" ? (
                           <select {...inputProps(key)}>
                             <option value="">{f.empty}</option>
-                            {(f.options || STAGES).map((s) => <option key={s} value={s}>{s}</option>)}
+                            {[
+                              ...(f.options || STAGES),
+                              ...(form[key] && !(f.options || STAGES).includes(form[key]) ? [form[key]] : []),
+                            ].map((s) => <option key={s} value={s}>{s}</option>)}
                           </select>
                         ) : (
                           <input type={f.type || "text"} {...inputProps(key)} />

@@ -2,14 +2,14 @@ import {
   BarChart3, Bell, BookOpen, BriefcaseBusiness, CalendarDays, CalendarOff, CheckSquare, ClipboardCheck, Clock3, FileText, FolderKanban,
   Gamepad2, Home, ListChecks, LogOut, Megaphone, MessageSquare, NotebookPen, Receipt, TrendingUp, Users, X,
 } from "lucide-react";
-import { NavLink, useNavigate } from "react-router-dom";
+import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useEffect, useRef, useState } from "react";
 import { collection, doc, limit, onSnapshot, orderBy, query, where } from "firebase/firestore";
 import { auth, db } from "../../firebase/config";
 import { useAuth } from "../../context/AuthContext";
 import { useShift } from "../../hooks/useShift";
 import { useScopedTasks } from "../../hooks/useScopedTasks";
-import { useEndShiftLogout } from "../common/EndShiftLogout";
+import { signOut } from "firebase/auth";
 
 const TOAST_DURATION = 3000;
 const MESSAGE_LOOKBACK = 500;
@@ -221,6 +221,7 @@ function PanelBackdrop() {
 
 export default function Sidebar({ mobileMenuOpen = false, setMobileMenuOpen = () => {} }) {
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   const { profile, user } = useAuth();
   const role = profile?.role;
   const uid = user?.uid || auth.currentUser?.uid || "";
@@ -230,13 +231,14 @@ export default function Sidebar({ mobileMenuOpen = false, setMobileMenuOpen = ()
   const [billUnread, setBillUnread] = useState(0);
   const [messageToast, showMessageToast, closeMessageToast] = useTimedToast();
   const [taskToast, showTaskToast, closeTaskToast] = useTimedToast();
+  const [announcementToast, showAnnouncementToast, closeAnnouncementToast] = useTimedToast();
+  const [announcements, setAnnouncements] = useState([]);
+  const [announcementsSeenAt, setAnnouncementsSeenAt] = useState(null); // ms; null until loaded
   const taskStateRef = useRef(new Map());
 
   // Shift controller: auto-start at sign-in, auto-end at 5:30 PM.
   // Lives here because the sidebar is mounted on every authenticated page.
   const shift = useShift(uid, profile?.name || user?.displayName, { control: true, tick: false });
-  // Sign out = end today's shift (with a warning first).
-  const logoutFlow = useEndShiftLogout(shift.status === "working" || shift.status === "paused");
 
   /* ---------------- ROLE BASED NAVIGATION ---------------- */
   const can = (roles) => roles.includes(role);
@@ -330,6 +332,70 @@ export default function Sidebar({ mobileMenuOpen = false, setMobileMenuOpen = ()
     };
   }, [uid]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  /* ---------------- ANNOUNCEMENT NOTIFICATIONS ----------------
+     Every active user gets the same toast as a new message when someone else posts an announcement.
+     The first snapshot only loads what already exists, so only announcements posted afterwards pop up. */
+  useEffect(() => {
+    if (!uid) return undefined;
+    let initialized = false;
+    const announcementsQuery = query(collection(db, "announcements"), orderBy("createdAt", "desc"), limit(50));
+
+    const unsubscribe = onSnapshot(announcementsQuery, (snap) => {
+      setAnnouncements(snap.docs.map((d) => {
+        const a = d.data({ serverTimestamps: "estimate" });
+        return { id: d.id, createdBy: a.createdBy, createdAt: a.createdAt };
+      }));
+      if (initialized) {
+        const fresh = snap.docChanges()
+          .filter((ch) => ch.type === "added")
+          .map((ch) => ({ id: ch.doc.id, ...ch.doc.data({ serverTimestamps: "estimate" }) }))
+          .filter((a) => a.createdBy !== uid)
+          .sort((a, b) => millis(a.createdAt) - millis(b.createdAt));
+
+        if (fresh.length) {
+          const latest = fresh[fresh.length - 1];
+          const prefix = latest.priority === "URGENT" ? "Urgent announcement" : latest.priority === "IMPORTANT" ? "Important announcement" : "New announcement";
+          showAnnouncementToast({
+            label: prefix,
+            title: String(latest.title || "New announcement"),
+            text: `${latest.createdByName ? `${latest.createdByName}: ` : ""}${String(latest.message || "").trim() || "Open Announcements to read it"}`,
+          });
+        }
+      }
+      initialized = true;
+    }, (error) => { if (error?.code !== "permission-denied") console.error("Announcement listener error:", error); });
+
+    return unsubscribe;
+  }, [uid]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /* ---------------- ANNOUNCEMENT UNREAD BADGE ----------------
+     Unread = announcements from other people posted after the last time this user
+     opened the Announcements page (remembered in this browser). A first visit on a
+     browser starts from "now", so old announcements don't show up as unread. */
+  const seenKey = `rfm:announcementsSeen:${uid}`;
+  useEffect(() => {
+    if (!uid) { setAnnouncementsSeenAt(null); return; }
+    let seen = Date.now();
+    try {
+      const saved = Number(window.localStorage.getItem(seenKey));
+      if (saved > 0) seen = saved;
+      else window.localStorage.setItem(seenKey, String(seen));
+    } catch { /* storage unavailable: unread resets on reload */ }
+    setAnnouncementsSeenAt(seen);
+  }, [uid]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // While the Announcements page is open, everything on it counts as read.
+  useEffect(() => {
+    if (!uid || pathname !== "/announcements") return;
+    const newest = announcements.reduce((max, a) => Math.max(max, millis(a.createdAt)), 0);
+    const seen = Math.max(Date.now(), newest);
+    setAnnouncementsSeenAt(seen);
+    try { window.localStorage.setItem(seenKey, String(seen)); } catch { /* ignore */ }
+  }, [uid, pathname, announcements]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const announcementUnread = announcementsSeenAt == null ? 0
+    : announcements.filter((a) => a.createdBy !== uid && millis(a.createdAt) > announcementsSeenAt).length;
+
   /* ---------------- BILL UPLOAD BADGE ----------------
      Only the badge count is added here.
      CEO sees all uploaded bills; bill uploaders see only their own uploads.
@@ -399,7 +465,8 @@ export default function Sidebar({ mobileMenuOpen = false, setMobileMenuOpen = ()
     return () => { unsubscribe(); taskStateRef.current.clear(); };
   }, [uid]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const logout = logoutFlow.ask;
+  // Sign out only; today's shift is left as it is.
+  const logout = () => signOut(auth).catch((e) => console.error("Sign out error:", e));
 
   /* ---------------- REVIEW NOTIFICATIONS (reviewers only) ----------------
      Department managers (own department) and CEO / COO / HR (all) see how many
@@ -438,6 +505,7 @@ export default function Sidebar({ mobileMenuOpen = false, setMobileMenuOpen = ()
   const taskBadge = taskUnread + reviewable.length;
   const badges = {
     Messages: [messageUnread, `${messageUnread} unread messages`],
+    Announcements: [announcementUnread, `${announcementUnread} new announcements`],
     Leaves: [pendingLeaves, `${pendingLeaves} leave requests waiting for approval`],
     Tasks: [taskBadge, `${taskUnread} tasks to do, ${reviewable.length} waiting for your review`],
     Bills: [billUnread, `${billUnread} bills uploaded`],
@@ -502,13 +570,15 @@ export default function Sidebar({ mobileMenuOpen = false, setMobileMenuOpen = ()
         </>
       ) : null}
 
-      {logoutFlow.dialog}
-
       {/* ================= TOASTS (all pages, all roles, desktop + mobile) ================= */}
       <div className="pointer-events-none fixed right-4 top-4 z-[100] flex flex-col gap-2">
         {messageToast && (
           <Toast key={messageToast.key} toast={messageToast} icon={MessageSquare} onClose={closeMessageToast}
             onOpen={() => { closeMessageToast(); navigate("/messages"); }} />
+        )}
+        {announcementToast && (
+          <Toast key={announcementToast.key} toast={announcementToast} icon={Megaphone} onClose={closeAnnouncementToast}
+            onOpen={() => { closeAnnouncementToast(); navigate("/announcements"); }} />
         )}
         {taskToast && (
           <Toast key={taskToast.key} toast={taskToast} icon={Bell} onClose={closeTaskToast}

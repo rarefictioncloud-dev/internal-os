@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { doc, getDoc, onSnapshot, serverTimestamp, setDoc, updateDoc } from "firebase/firestore";
+import { doc, onSnapshot, serverTimestamp, setDoc, updateDoc } from "firebase/firestore";
 import { signOut } from "firebase/auth";
 import { auth, db } from "../firebase/config";
 
@@ -297,23 +297,9 @@ export function useShift(
   };
 }
 
-/* Logging out ends today's shift, then signs out. Used by every logout button
-   (via components/common/EndShiftLogout.jsx). Throws if the shift could not be ended,
-   so the user is NOT signed out with the timer still running. */
+/* Logging out only signs out; the shift is not ended. The name is kept because
+   components/common/EndShiftLogout.jsx calls it. */
 export async function endShiftAndSignOut() {
-  const uid = auth.currentUser?.uid;
-
-  if (uid) {
-    const ref = attendanceDoc(uid);
-    const snap = await getDoc(ref);
-    const a = snap.exists() ? snap.data() : null;
-
-    if (a?.active === true) {
-      writeStartedAt = Date.now();
-      await updateDoc(ref, endPatch(a));
-    }
-  }
-
   await signOut(auth);
 }
 

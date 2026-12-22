@@ -1,13 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
+  ArrowUp,
   Check,
   CheckCheck,
   CircleUserRound,
   MessageCircle,
   Paperclip,
   Search,
-  Send,
   Smile,
   Users,
   X,
@@ -31,6 +31,8 @@ import { useAuth } from "../context/AuthContext";
 
 const GENERAL_ID = "general";
 
+const EMOJIS = "😀 😄 😂 🤣 😊 😉 😍 🥰 😘 😎 🤩 🤔 😅 🙃 😴 😢 😭 😡 🤯 🥳 👍 👎 👏 🙌 🙏 💪 👌 ✌️ 🤝 👋 ❤️ 🔥 ✨ 🎉 🎬 📸 🎨 📝 📅 ⏰ ✅ ❌ ⚠️ 🚀 💡 💯 👀 ☕".split(" ");
+
 const directId = (a, b) =>
   [a, b].sort().join("__");
 
@@ -38,13 +40,7 @@ const seenKey = (uid) =>
   `rf-message-seen-${uid}`;
 
 const initials = (name = "?") =>
-  String(name)
-    .trim()
-    .split(/\s+/)
-    .slice(0, 2)
-    .map((x) => x[0])
-    .join("")
-    .toUpperCase() || "?";
+  String(name).trim().charAt(0).toUpperCase() || "?";
 
 const displayName = (member) =>
   member?.name ||
@@ -116,6 +112,20 @@ function formatListTime(value) {
   });
 }
 
+// WhatsApp-style day label: Today, Yesterday, weekday, then full date.
+function dayLabel(value) {
+  const date = toDate(value);
+  if (!date) return "";
+
+  const midnight = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((midnight(new Date()) - midnight(date)) / 86400000);
+
+  if (days === 0) return "Today";
+  if (days === 1) return "Yesterday";
+  if (days > 1 && days < 7) return date.toLocaleDateString([], { weekday: "long" });
+  return date.toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
+}
+
 function messageTime(value) {
   return (
     toDate(value)?.getTime() || 0
@@ -181,6 +191,20 @@ export default function Messages() {
 
   const endRef = useRef(null);
   const inputRef = useRef(null);
+
+  /* Emoji picker (UI only) */
+  const [emojiOpen, setEmojiOpen] = useState(false);
+  useEffect(() => setEmojiOpen(false), [selected?.id]);
+  const insertEmoji = (emoji) => {
+    const input = inputRef.current;
+    const start = input?.selectionStart ?? text.length;
+    const end = input?.selectionEnd ?? text.length;
+    setText(text.slice(0, start) + emoji + text.slice(end));
+    requestAnimationFrame(() => {
+      input?.focus();
+      input?.setSelectionRange(start + emoji.length, start + emoji.length);
+    });
+  };
   const seenRef = useRef({});
 
   /* ============================================================
@@ -906,7 +930,7 @@ export default function Messages() {
             -translate-x-1/2
             -translate-y-1/2
             rounded-full
-            bg-red-500/[.035]
+            bg-[#007AFF]/[.035]
             blur-[100px]
           "
         />
@@ -974,8 +998,8 @@ export default function Messages() {
                 right-3
                 h-2.5 w-2.5
                 rounded-full
-                bg-red-500
-                shadow-[0_0_12px_rgba(239,68,68,.35)]
+                bg-[#007AFF]
+                shadow-[0_0_12px_rgba(0,122,255,.35)]
               "
             />
           </div>
@@ -986,7 +1010,7 @@ export default function Messages() {
               font-semibold
               uppercase
               tracking-[.35em]
-              text-red-500
+              text-[#007AFF]
             "
           >
             RFM OS · Messages
@@ -1001,8 +1025,7 @@ export default function Messages() {
               text-slate-900
             "
           >
-            Your workspace
-          </h2>
+            Your workspace 💬 </h2>
 
           <p
             className="
@@ -1023,7 +1046,7 @@ export default function Messages() {
               mt-6
               h-0.5 w-10
               rounded-full
-              bg-red-500
+              bg-[#007AFF]
             "
           />
         </div>
@@ -1040,22 +1063,13 @@ export default function Messages() {
       className="
         h-[calc(100vh-64px)]
         min-h-[560px]
-        bg-[#f3f3f0]
-        p-3
-        sm:p-4
-        lg:p-5
-      "
-    >
+        bg-[#f2f2f7] antialiased sm:p-4 lg:p-5 " style={{ fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif' }} >
       <div
         className="
           mx-auto flex
           h-full max-w-[1500px]
           overflow-hidden
-          rounded-2xl
-          border
-          border-black/[.08]
-          bg-white
-          shadow-[0_20px_70px_rgba(0,0,0,.07)]
+          bg-white sm:rounded-[28px] sm:border sm:border-black/[.06] sm:shadow-[0_24px_70px_rgba(0,0,0,.10)]
         "
       >
         {/* ======================================================
@@ -1094,25 +1108,11 @@ export default function Messages() {
               "
             >
               <div>
-                <p
-                  className="
-                    text-[9px]
-                    font-semibold
-                    uppercase
-                    tracking-[.28em]
-                    text-red-500
-                  "
-                >
-                  RFM OS
-                </p>
+                
 
                 <h1
                   className="
-                    mt-1
-                    text-xl
-                    font-semibold
-                    tracking-tight
-                    text-slate-950
+                    text-[32px] font-bold leading-tight tracking-tight text-black
                   "
                 >
                   Messages
@@ -1123,14 +1123,7 @@ export default function Messages() {
                 className="
                   grid h-9 w-9
                   place-items-center
-                  rounded-xl
-                  border
-                  border-black/[.07]
-                  bg-[#f7f7f5]
-                  text-slate-700
-                "
-              >
-                <MessageCircle
+                  rounded-full bg-[#f2f2f7] text-[#007AFF] " > <MessageCircle
                   size={17}
                 />
               </div>
@@ -1164,19 +1157,12 @@ export default function Messages() {
                 placeholder="Search people..."
                 className="
                   w-full
-                  rounded-xl
-                  border
-                  border-black/[.08]
-                  bg-[#f7f7f5]
-                  py-2.5
-                  pl-9 pr-3
-                  text-xs
+                  rounded-[12px] border-0 bg-[#767680]/[.12] py-2 pl-9 pr-3 text-[15px]
                   text-slate-900
                   outline-none
                   placeholder:text-slate-400
                   transition
-                  focus:border-red-500/40
-                  focus:bg-white
+                  focus:ring-2 focus:ring-[#007AFF]/40
                 "
               />
             </div>
@@ -1211,8 +1197,8 @@ export default function Messages() {
                   "GENERAL"
                   ? `
                     border
-                    border-red-500/20
-                    bg-red-50
+                    border-transparent
+                    bg-[#007AFF]/10
                   `
                   : `
                     border
@@ -1224,19 +1210,10 @@ export default function Messages() {
               <div
                 className="
                   relative
-                  grid h-10 w-10
-                  shrink-0
-                  place-items-center
-                  rounded-xl
-                  border
-                  border-black/[.07]
-                  bg-[#f4f4f1]
-                  text-slate-700
+                  grid h-12 w-12 shrink-0 place-items-center rounded-full bg-gradient-to-b from-[#64d2ff] to-[#007AFF] text-white
                 "
               >
-                <Users
-                  size={17}
-                />
+                G
 
                 {generalUnread && (
                   <span
@@ -1248,7 +1225,7 @@ export default function Messages() {
                       rounded-full
                       border-2
                       border-white
-                      bg-red-500
+                      bg-[#007AFF]
                     "
                   />
                 )}
@@ -1269,7 +1246,7 @@ export default function Messages() {
                 >
                   <p
                     className={[
-                      "truncate text-sm",
+                      "truncate text-[16px]",
                       generalUnread
                         ? "font-bold text-slate-950"
                         : "font-semibold text-slate-800",
@@ -1304,7 +1281,7 @@ export default function Messages() {
                 >
                   <p
                     className={[
-                      "truncate text-[11px]",
+                      "truncate text-[14px]",
                       generalUnread
                         ? "font-medium text-slate-600"
                         : "text-slate-400",
@@ -1321,7 +1298,7 @@ export default function Messages() {
                       className="
                         shrink-0
                         rounded-full
-                        bg-red-500
+                        bg-[#007AFF]
                         px-1.5 py-0.5
                         text-[7px]
                         font-bold
@@ -1351,11 +1328,7 @@ export default function Messages() {
               >
                 <p
                   className="
-                    text-[9px]
-                    font-semibold
-                    uppercase
-                    tracking-[.25em]
-                    text-slate-400
+                    text-[13px] font-semibold text-slate-500
                   "
                 >
                   Personal
@@ -1389,8 +1362,8 @@ export default function Messages() {
                     animate-pulse
                     rounded-full
                     border-2
-                    border-red-500/30
-                    border-t-red-500
+                    border-transparent
+                    border-t-[#007AFF]
                   "
                 />
 
@@ -1484,15 +1457,15 @@ export default function Messages() {
                         active
                           ? `
                             border
-                            border-red-500/20
-                            bg-red-50
+                            border-transparent
+                            bg-[#007AFF]/10
                           `
                           : unread
                             ? `
                               border
-                              border-red-500/10
-                              bg-red-50/50
-                              hover:bg-red-50
+                              border-transparent
+                              bg-transparent
+                              hover:bg-[#007AFF]/10
                             `
                             : `
                               border
@@ -1513,7 +1486,7 @@ export default function Messages() {
                             w-0.5
                             -translate-y-1/2
                             rounded-full
-                            bg-red-500
+                            bg-[#007AFF]
                           "
                         />
                       )}
@@ -1524,25 +1497,12 @@ export default function Messages() {
                         className={[
                           `
                             relative
-                            grid h-10 w-10
-                            shrink-0
-                            place-items-center
-                            rounded-xl
-                            border
-                            text-xs
-                            font-semibold
-                          `,
+                            grid h-12 w-12 shrink-0 place-items-center rounded-full text-[15px] font-semibold `,
                           unread
                             ? `
-                              border-red-500/20
-                              bg-red-50
-                              text-red-500
-                            `
+                              bg-gradient-to-b from-[#64d2ff] to-[#007AFF] text-white `
                             : `
-                              border-black/[.07]
-                              bg-[#f4f4f1]
-                              text-slate-600
-                            `,
+                              bg-gradient-to-b from-[#aeb4c2] to-[#858a96] text-white `,
                         ].join(" ")}
                       >
                         {initials(
@@ -1559,7 +1519,7 @@ export default function Messages() {
                               rounded-full
                               border-2
                               border-white
-                              bg-red-500
+                              bg-[#007AFF]
                             "
                           />
                         )}
@@ -1582,7 +1542,7 @@ export default function Messages() {
                         >
                           <p
                             className={[
-                              "truncate text-xs",
+                              "truncate text-[16px]",
                               unread
                                 ? "font-bold text-slate-950"
                                 : "font-semibold text-slate-700",
@@ -1599,9 +1559,9 @@ export default function Messages() {
                             ) && (
                               <span
                                 className={[
-                                  "shrink-0 text-[9px]",
+                                  "shrink-0 text-[12px]",
                                   unread
-                                    ? "text-red-500"
+                                    ? "text-[#007AFF]"
                                     : "text-slate-400",
                                 ].join(
                                   " "
@@ -1623,7 +1583,7 @@ export default function Messages() {
                         >
                           <p
                             className={[
-                              "truncate text-[10px]",
+                              "truncate text-[14px]",
                               unread
                                 ? "font-medium text-slate-600"
                                 : "text-slate-400",
@@ -1642,7 +1602,7 @@ export default function Messages() {
                               className="
                                 shrink-0
                                 rounded-full
-                                bg-red-500
+                                bg-[#007AFF]
                                 px-1.5 py-0.5
                                 text-[7px]
                                 font-bold
@@ -1691,9 +1651,7 @@ export default function Messages() {
             className={[
               `
                 min-w-0
-                flex-1
-                flex-col
-                bg-[#f7f7f5]
+                flex-1 flex-col bg-white
               `,
               mobileOpen
                 ? "flex"
@@ -1708,11 +1666,7 @@ export default function Messages() {
               className="
                 flex shrink-0
                 items-center gap-3
-                border-b
-                border-black/[.07]
-                bg-white
-                px-3 py-3
-                sm:px-5
+                border-b border-black/[.08] bg-[#f9f9f9]/90 px-3 py-2.5 backdrop-blur-xl sm:px-5
               "
             >
               <button
@@ -1744,23 +1698,12 @@ export default function Messages() {
 
               <div
                 className="
-                  grid h-10 w-10
-                  shrink-0
-                  place-items-center
-                  rounded-xl
-                  border
-                  border-black/[.07]
-                  bg-[#f4f4f1]
-                  text-xs
-                  font-semibold
-                  text-slate-600
+                  grid h-10 w-10 shrink-0 place-items-center rounded-full bg-gradient-to-b from-[#aeb4c2] to-[#858a96] text-[13px] font-semibold text-white
                 "
               >
                 {selected.type ===
                 "GENERAL" ? (
-                  <Users
-                    size={17}
-                  />
+                  "G"
                 ) : (
                   initials(
                     chatName
@@ -1794,14 +1737,14 @@ export default function Messages() {
                     className="
                       rounded-full
                       border
-                      border-red-500/15
-                      bg-red-50
+                      border-transparent
+                      bg-[#007AFF]/10
                       px-2 py-0.5
                       text-[8px]
                       font-bold
                       uppercase
                       tracking-wide
-                      text-red-500
+                      text-[#007AFF]
                     "
                   >
                     {selected.type ===
@@ -1829,18 +1772,13 @@ export default function Messages() {
 
             <div
               className="
-                flex-1
-                overflow-y-auto
-                bg-[#f7f7f5]
-                px-3 py-5
-                sm:px-6
+                flex-1 overflow-y-auto bg-white px-3 py-5 sm:px-6
               "
             >
               <div
                 className="
                   mx-auto
-                  flex max-w-4xl
-                  flex-col gap-2
+                  flex max-w-4xl flex-col gap-[3px]
                 "
               >
                 {/* conversation label */}
@@ -1881,13 +1819,7 @@ export default function Messages() {
                       items-start
                       justify-between
                       gap-3
-                      rounded-xl
-                      border
-                      border-red-500/20
-                      bg-red-50
-                      px-4 py-3
-                      text-xs
-                      text-red-600
+                      rounded-[14px] bg-[#FF3B30]/10 px-4 py-3 text-[13px] text-[#d70015]
                     "
                   >
                     <span>
@@ -1902,8 +1834,7 @@ export default function Messages() {
                         )
                       }
                       className="
-                        text-red-400
-                        hover:text-red-600
+                        text-[#d70015]
                       "
                     >
                       <X
@@ -1932,8 +1863,8 @@ export default function Messages() {
                           animate-pulse
                           rounded-full
                           border-2
-                          border-red-500/25
-                          border-t-red-500
+                          border-transparent
+                          border-t-[#007AFF]
                         "
                       />
 
@@ -1997,8 +1928,8 @@ export default function Messages() {
                     >
                       {selected.type ===
                       "GENERAL"
-                        ? "Start the company conversation"
-                        : `Start a conversation with ${chatName}`}
+                        ? "Start the company conversation 🎉"
+                        : `Say hi to ${chatName} 👋`}
                     </p>
 
                     <p
@@ -2037,11 +1968,19 @@ export default function Messages() {
                           previous.senderId !==
                             message.senderId);
 
+                      const day = dayLabel(message.createdAt);
+                      const newDay = day && day !== dayLabel(previous?.createdAt);
+
                       return (
+                        <Fragment key={message.id}>
+                        {newDay && (
+                          <div className="my-3 flex justify-center">
+                            <span className="rounded-full bg-[#f2f2f7] px-3 py-1 text-[12px] font-semibold text-slate-500">
+                              {day}
+                            </span>
+                          </div>
+                        )}
                         <div
-                          key={
-                            message.id
-                          }
                           className={[
                             "flex w-full",
                             mine
@@ -2063,7 +2002,7 @@ export default function Messages() {
                                   mb-1 ml-2
                                   text-[9px]
                                   font-semibold
-                                  text-red-500
+                                  text-[#007AFF]
                                 "
                               >
                                 {
@@ -2075,24 +2014,13 @@ export default function Messages() {
                             <div
                               className={[
                                 `
-                                  rounded-2xl
-                                  px-3.5 py-2.5
-                                  shadow-sm
-                                `,
+                                  rounded-[20px] px-3.5 py-2 `,
                                 mine
                                   ? `
-                                    rounded-br-md
-                                    border
-                                    border-red-500
-                                    bg-red-500
-                                    text-white
+                                    rounded-br-[5px] bg-[#007AFF] text-white
                                   `
                                   : `
-                                    rounded-bl-md
-                                    border
-                                    border-black/[.07]
-                                    bg-white
-                                    text-slate-800
+                                    rounded-bl-[5px] bg-[#e9e9eb] text-black
                                   `,
                               ].join(
                                 " "
@@ -2100,10 +2028,7 @@ export default function Messages() {
                             >
                               <p
                                 className="
-                                  whitespace-pre-wrap
-                                  break-words
-                                  text-sm
-                                  leading-5
+                                  whitespace-pre-wrap break-words text-[16px] leading-[21px]
                                 "
                               >
                                 {
@@ -2122,7 +2047,7 @@ export default function Messages() {
                                     text-[9px]
                                   `,
                                   mine
-                                    ? "text-red-100"
+                                    ? "text-white/70"
                                     : "text-slate-400",
                                 ].join(
                                   " "
@@ -2152,6 +2077,7 @@ export default function Messages() {
                             </div>
                           </div>
                         </div>
+                        </Fragment>
                       );
                     }
                   )
@@ -2173,13 +2099,19 @@ export default function Messages() {
               }
               className="
                 shrink-0
-                border-t
-                border-black/[.07]
-                bg-white
-                p-3
-                sm:p-4
+                border-t border-black/[.08] bg-[#f9f9f9]/90 p-2.5 backdrop-blur-xl sm:p-3
               "
             >
+              {emojiOpen && (
+                <div className="mx-auto mb-2 grid max-h-44 max-w-4xl grid-cols-8 gap-1 overflow-y-auto rounded-[20px] bg-[#f2f2f7] p-2 sm:grid-cols-12">
+                  {EMOJIS.map((emoji) => (
+                    <button key={emoji} type="button" onClick={() => insertEmoji(emoji)}
+                      className="rounded-lg py-1 text-2xl transition hover:bg-white active:scale-90">
+                      {emoji}
+                    </button>
+                  ))}
+                </div>
+              )}
               <div
                 className="
                   mx-auto
@@ -2207,33 +2139,12 @@ export default function Messages() {
 
                 <div
                   className="
-                    flex min-h-[46px]
-                    flex-1
-                    items-end
-                    rounded-2xl
-                    border
-                    border-black/[.08]
-                    bg-[#f7f7f5]
-                    px-3
-                    transition
-                    focus-within:border-red-500/30
-                    focus-within:bg-white
+                    flex min-h-[44px] flex-1 items-end rounded-[22px] border border-black/[.14] bg-white px-2 transition focus-within:border-[#007AFF]/60
                   "
                 >
-                  <button
-                    type="button"
-                    className="
-                      mb-2 mr-1
-                      hidden
-                      p-1.5
-                      text-slate-300
-                      hover:text-slate-500
-                      sm:block
-                    "
-                  >
-                    <Smile
-                      size={17}
-                    />
+                  <button type="button" onClick={() => setEmojiOpen((open) => !open)} aria-label="Add emoji" aria-expanded={emojiOpen}
+                    className={`mb-1.5 mr-1 rounded-full p-1.5 transition ${emojiOpen ? "bg-[#007AFF]/10 text-[#007AFF]" : "text-slate-400 hover:text-[#007AFF]"}`}>
+                    <Smile size={20} />
                   </button>
 
                   <textarea
@@ -2272,25 +2183,22 @@ export default function Messages() {
                   }
                   className="
                     grid
-                    h-[46px]
-                    w-[46px]
+                    h-[44px] w-[44px]
                     shrink-0
                     place-items-center
                     rounded-full
-                    bg-red-500
+                    bg-[#007AFF]
                     text-white
-                    shadow-[0_5px_18px_rgba(239,68,68,.20)]
+                    
                     transition
-                    hover:bg-red-600
+                    hover:bg-[#0066d6]
                     disabled:cursor-not-allowed
                     disabled:bg-slate-200
                     disabled:text-slate-400
                     disabled:shadow-none
                   "
                 >
-                  <Send
-                    size={17}
-                  />
+                  <ArrowUp size={20} strokeWidth={2.75} />
                 </button>
               </div>
             </form>

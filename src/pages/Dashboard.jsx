@@ -29,7 +29,6 @@ import { useNavigate } from "react-router-dom";
 import { db } from "../firebase/config";
 import { useAuth } from "../context/AuthContext";
 import { useShift } from "../hooks/useShift";
-import { useEndShiftLogout } from "../components/common/EndShiftLogout";
 
 const formatTime = (value) => {
   const total = Math.max(0, Math.floor(value / 1000));
@@ -329,15 +328,25 @@ export default function Dashboard() {
   const [deliverables, setDeliverables] = useState([]);
   const [activeToday, setActiveToday] = useState(0);
   const [deadlineWarningDismissed, setDeadlineWarningDismissed] = useState(false);
-  // Logout = end today's shift, after a warning.
-  const logoutFlow = useEndShiftLogout(onShift);
+  // End shift closes today's attendance but keeps the person signed in.
+  const [endingShift, setEndingShift] = useState(false);
+  const endShift = async () => {
+    if (!shift.data || !window.confirm("End today's shift? You can't restart it today.")) return;
+    setEndingShift(true);
+    try {
+      await closeAttendance(doc(db, "attendance", sessionKey), shift.data, Date.now());
+    } catch (err) {
+      console.error("End shift:", err);
+      window.alert("Could not end your shift. Please try again.");
+    } finally {
+      setEndingShift(false);
+    }
+  };
 
   /*
    * Shift rules:
    * - Company timing starts at 8:30 AM; the employee logs in from then.
-   * - Logout ends the active shift through useEndShiftLogout before sign-out.
-   *   The employee can log off at any time they want and that exact time is
-   *   recorded as logoutAt.
+   * - End shift records logoutAt and keeps the person signed in.
    * - Every day has its own attendance document, so attendance resets at
    *   midnight (12:00 AM) every day.
    * - AUTO LOGOUT AT 12:00 AM: any shift still active/paused at midnight is
@@ -957,6 +966,17 @@ export default function Dashboard() {
                     ? "Starting…"
                     : "Login"}
             </button>
+            {onShift && (
+              <button
+                type="button"
+                onClick={endShift}
+                disabled={endingShift}
+                className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-red-500/50 bg-red-500/10 px-5 text-xs font-semibold text-red-300 transition hover:border-red-500 hover:bg-red-600 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-500 active:scale-[.98] disabled:opacity-50"
+              >
+                <Clock size={14} />
+                {endingShift ? "Ending…" : "End shift"}
+              </button>
+            )}
             {isManager && (
               <button
                 type="button"
@@ -1003,16 +1023,6 @@ export default function Dashboard() {
                       ? "Closed"
                       : started ? "Starting…" : "Not logged in"}
             </span>
-            {onShift && (
-              <button
-                type="button"
-                onClick={logoutFlow.ask}
-                disabled={logoutFlow.busy}
-                className="ml-auto rounded-full border border-white/20 px-3 py-1 text-[10px] font-medium text-white/70 transition hover:border-red-500 hover:bg-red-600 hover:text-white disabled:opacity-40"
-              >
-                Logout
-              </button>
-            )}
           </div>
 
           <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:gap-7">
@@ -1162,8 +1172,6 @@ export default function Dashboard() {
           {upcomingCard}
         </div>
       </div>
-
-      {logoutFlow.dialog}
 
       <style>{`
         @keyframes rfmRise {

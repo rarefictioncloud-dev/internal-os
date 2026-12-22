@@ -36,16 +36,24 @@ const STATUS = {
 const STATUS_KEYS = Object.keys(STATUS);
 const PRIORITIES = ["LOW", "MEDIUM", "HIGH", "URGENT"];
 // Task type → department (the same map is enforced in firestore.rules).
-const TASK_TYPES = [
+const BASE_TASK_TYPES = [
   ["VIDEO_EDIT", "Video edit", "Post Production"],
   ["GRAPHIC_DESIGN", "Graphic design", "Post Production"],
   ["PRODUCTION", "Production / Cinematography", "Production"],
   ["REPORT", "Report", "Content"],
   ["CONTENT_IDEA", "Content idea", "Content"],
   ["TECH", "Tech", "Tech"],
+  ["SALES", "Sales", "Sales"],
+  ["PITCH_DECK_CONTENT", "Pitch deck", "Content"],
+  ["PITCH_DECK_POST", "Pitch deck", "Post Production"],
 ];
+// Built-in values plus the ones the CEO adds (refreshed on every render of the page).
+let TASK_TYPES = BASE_TASK_TYPES;
+let ALL_DEPARTMENTS = DEPARTMENTS;
 const typeDept = (type) => TASK_TYPES.find(([k]) => k === type)?.[2] || "";
 const typeLabel = (type) => TASK_TYPES.find(([k]) => k === type)?.[1] || "";
+// Departments that have at least one task type (the CEO's department dropdown).
+
 const PRIORITY_RANK = { URGENT: 4, HIGH: 3, MEDIUM: 2, LOW: 1 };
 const PRIORITY_CLASS = {
   LOW: "bg-slate-50 text-slate-500 ring-slate-200", MEDIUM: "bg-sky-50 text-sky-700 ring-sky-100",
@@ -59,7 +67,7 @@ const field = "h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text
 
 /* ------------------------------ helpers ------------------------------ */
 const statusOf = (t) => (STATUS[t?.status] ? t.status : "TODO");
-const deptKey = (t) => (DEPARTMENTS.includes(t.department) ? t.department : LEGACY);
+const deptKey = (t) => (ALL_DEPARTMENTS.includes(t.department) ? t.department : LEGACY);
 const personName = (m) => m?.name || m?.email || "Team member";
 const initials = (n) => String(n || "?").split(" ").filter(Boolean).slice(0, 2).map((p) => p[0].toUpperCase()).join("");
 const isOverdue = (t, today) => !!t.dueDate && t.dueDate < today && statusOf(t) !== "APPROVED";
@@ -501,7 +509,59 @@ function TimeTracking({ task }) {
 }
 
 /* ------------------------------ task form ------------------------------ */
-function TaskForm({ open, editing, form, taskTypes, deptLocked, assignees, clients, saving, error, onClose, onChange, onSubmit }) {
+function AddDialog({ kind, uid, departments, onClose, onDone }) {
+  const [name, setName] = useState("");
+  const [department, setDepartment] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const isType = kind === "type";
+
+  async function submit(e) {
+    e.preventDefault();
+    const value = name.trim();
+    const same = (x) => x.toLowerCase() === value.toLowerCase();
+    if (!value) return setError("Enter a name.");
+    if (isType ? TASK_TYPES.some(([, label, d]) => d === department && same(label)) : departments.some(same))
+      return setError("That already exists.");
+    setSaving(true);
+    try {
+      await addDoc(collection(db, isType ? "customTaskTypes" : "customDepartments"), {
+        ...(isType ? { label: value, department } : { name: value }),
+        createdBy: uid, createdAt: serverTimestamp(),
+      });
+      onDone('"' + value + '" was added.');
+      onClose();
+    } catch (err) {
+      setError(friendlyError(err, "Could not save."));
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/35 p-4 backdrop-blur-sm" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <form onSubmit={submit} className="w-full max-w-md space-y-4 rounded-3xl bg-white p-6 shadow-2xl">
+        <div className="flex items-center justify-between">
+          <h2 className="text-xl font-bold text-slate-950">{isType ? "Add task type" : "Add department"}</h2>
+          <button type="button" onClick={onClose} aria-label="Close" className="rounded-xl p-2 text-slate-400 hover:bg-slate-100"><X size={20} /></button>
+        </div>
+        {error && <div className="rounded-xl border border-red-100 bg-red-50 p-3 text-sm text-red-700">{error}</div>}
+        {isType && (
+          <select required value={department} onChange={(e) => setDepartment(e.target.value)} className={field}>
+            <option value="">Select department</option>
+            {departments.map((d) => <option key={d} value={d}>{d}</option>)}
+          </select>
+        )}
+        <input autoFocus required maxLength={60} value={name} onChange={(e) => setName(e.target.value)}
+          placeholder={isType ? "Task type name" : "Department name"} className={field} />
+        <button disabled={saving} className="h-11 w-full rounded-xl bg-slate-950 text-sm font-semibold text-white disabled:opacity-50">
+          {saving ? "Saving…" : "Add"}
+        </button>
+      </form>
+    </div>
+  );
+}
+
+function TaskForm({ open, editing, form, taskTypes, deptLocked, deptPicker, departments, assignees, clients, saving, error, onClose, onChange, onSubmit }) {
   if (!open) return null;
   const minDate = editing ? undefined : dateKey(0);
 
@@ -528,19 +588,26 @@ function TaskForm({ open, editing, form, taskTypes, deptLocked, assignees, clien
           <div className="grid gap-3 sm:grid-cols-2">
             <Labeled label="Type of task">
               <select required value={form.taskType} onChange={(e) => onChange("taskType", e.target.value)} className={field}>
-                <option value="">{taskTypes.length ? "Select task type" : "No task types for your department"}</option>
-                {taskTypes.map(([k, label, dept]) => <option key={k} value={k}>{label}{deptLocked ? "" : ` · ${dept}`}</option>)}
+                <option value="">{taskTypes.length ? "Select task type" : deptPicker ? "No task types for this department" : "No task types for your department"}</option>
+                {taskTypes.map(([k, label, dept]) => <option key={k} value={k}>{label}{deptLocked || (deptPicker && form.department) ? "" : ` · ${dept}`}</option>)}
               </select>
             </Labeled>
             <Labeled label="Department">
-              <div className={`${field} flex items-center gap-2 bg-slate-50 font-semibold ${form.department ? "text-slate-600" : "text-slate-400"}`}>
-                <Building2 size={15} />{form.department || "Set by task type"}
-              </div>
+              {deptPicker ? (
+                <select required value={form.department} onChange={(e) => onChange("department", e.target.value)} className={field}>
+                  <option value="">Select department</option>
+                  {departments.map((d) => <option key={d} value={d}>{d}</option>)}
+                </select>
+              ) : (
+                <div className={`${field} flex items-center gap-2 bg-slate-50 font-semibold ${form.department ? "text-slate-600" : "text-slate-400"}`}>
+                  <Building2 size={15} />{form.department || "Set by task type"}
+                </div>
+              )}
             </Labeled>
             <Labeled label="Assign to">
               <select required disabled={!form.department} value={form.assignedTo} onChange={(e) => onChange("assignedTo", e.target.value)}
                 className={`${field} disabled:bg-slate-50 disabled:text-slate-400`}>
-                <option value="">{form.department ? "Select person" : "Choose a task type first"}</option>
+                <option value="">{form.department ? "Select person" : deptPicker ? "Choose a department first" : "Choose a task type first"}</option>
                 {assignees.map((m) => (
                   <option key={m.id} value={m.id}>
                     {personName(m)} — {m.role}{m.designation ? ` · ${m.designation}` : ""}{m.department !== form.department ? ` · 2nd dept (${m.department})` : ""}
@@ -863,6 +930,7 @@ export default function Tasks() {
   const { tasks, loading, error: listenError, scope, dept: myDept } = useScopedTasks(uid, profile);
   const isCompany = scope === "COMPANY"; // sees all tasks (CEO / COO / HR / LEAD)
   const isAdmin = ADMIN_ROLES.includes(profile?.role); // assign / edit / delete / approve anywhere
+  const isCEO = profile?.role === "CEO"; // picks the department directly in the task form
   const isDeptManager = scope === "DEPARTMENT";
   const canAssign = isAdmin || (isDeptManager && !!myDept); // LEAD and employees cannot assign
 
@@ -883,6 +951,23 @@ export default function Tasks() {
   const [reviewNote, setReviewNote] = useState("");
   const [submissionNote, setSubmissionNote] = useState("");
   const [backfilling, setBackfilling] = useState(false);
+  const [customDepts, setCustomDepts] = useState([]);
+  const [customTypes, setCustomTypes] = useState([]);
+  const [adding, setAdding] = useState(null); // "department" | "type" (CEO only)
+
+  ALL_DEPARTMENTS = [...new Set([...DEPARTMENTS, ...customDepts])];
+  TASK_TYPES = [...BASE_TASK_TYPES, ...customTypes.map((c) => [c.id, c.label, c.department])];
+
+  useEffect(() => {
+    if (!uid) return;
+    const offDepts = onSnapshot(collection(db, "customDepartments"),
+      (s) => setCustomDepts(s.docs.map((d) => d.data().name).filter(Boolean)),
+      (e) => console.error("Departments listener error:", e));
+    const offTypes = onSnapshot(collection(db, "customTaskTypes"),
+      (s) => setCustomTypes(s.docs.map((d) => ({ id: d.id, ...d.data() }))),
+      (e) => console.error("Task types listener error:", e));
+    return () => { offDepts(); offTypes(); };
+  }, [uid]);
 
   const today = dateKey(0);
   const weekEnd = dateKey(7);
@@ -939,7 +1024,7 @@ export default function Tasks() {
         && (due !== "WEEK" || (d >= today && d <= weekEnd))
         && (!q || [t.title, t.description, t.assignedToName, t.clientName, t.department].some((v) => String(v || "").toLowerCase().includes(q)));
     });
-  }, [tasks, filters, userById, today, weekEnd]);
+  }, [tasks, filters, userById, today, weekEnd, customDepts]);
 
   const visibleTasks = useMemo(
     () => [...(filters.status === "ALL" ? scopedTasks : scopedTasks.filter((t) => statusOf(t) === filters.status))].sort(sortTasks),
@@ -950,10 +1035,10 @@ export default function Tasks() {
   // Fixed department list; anything outside it is grouped as "Other / legacy".
   const departmentCards = useMemo(() => {
     if (!isCompany) return [];
-    const cards = DEPARTMENTS.map((d) => ({ key: d, name: d, summary: summarize(tasks.filter((t) => t.department === d), today) }));
+    const cards = ALL_DEPARTMENTS.map((d) => ({ key: d, name: d, summary: summarize(tasks.filter((t) => t.department === d), today) }));
     const legacy = tasks.filter((t) => deptKey(t) === LEGACY);
     return legacy.length ? [...cards, { key: LEGACY, name: "Other / legacy", summary: summarize(legacy, today) }] : cards;
-  }, [isCompany, tasks, today]);
+  }, [isCompany, tasks, today, customDepts]);
 
   const employeeGroups = useMemo(() => {
     const groups = new Map();
@@ -994,11 +1079,19 @@ export default function Tasks() {
   }
 
   const updateForm = (key, value) => setForm((f) => {
+    // CEO department dropdown: keep the task type / assignee only if they still belong to the new department.
+    if (key === "department") {
+      return {
+        ...f, department: value,
+        taskType: typeDept(f.taskType) === value ? f.taskType : "",
+        assignedTo: value === f.department ? f.assignedTo : "",
+      };
+    }
     if (key !== "taskType") return { ...f, [key]: value };
-    const department = typeDept(value) || (isDeptManager ? myDept : "");
+    const department = typeDept(value) || (isDeptManager ? myDept : isCEO ? f.department : "");
     return { ...f, taskType: value, department, assignedTo: department === f.department ? f.assignedTo : "" };
   });
-  const formTaskTypes = TASK_TYPES.filter(([, , d]) => !isDeptManager || d === myDept);
+  const formTaskTypes = TASK_TYPES.filter(([, , d]) => (!isDeptManager || d === myDept) && (!isCEO || !form.department || d === form.department));
 
   async function saveTask(event) {
     event.preventDefault();
@@ -1010,7 +1103,7 @@ export default function Tasks() {
       !form.title.trim() ? "Task title is required."
         : !department ? "Choose the type of task."
         : isDeptManager && department !== myDept ? "You can only assign task types for your department."
-        : !DEPARTMENTS.includes(department) ? "Choose one of the departments."
+        : !ALL_DEPARTMENTS.includes(department) ? "Choose one of the departments."
           : !member || !assigneesFor(department).some((m) => m.id === member.id) ? "Choose an active assignee from this department."
             : !client ? "Choose a client."
               : !form.dueDate || !form.clientDueDate ? "Task due date and client delivery date are required."
@@ -1246,11 +1339,19 @@ export default function Tasks() {
                   : "Start your task, pause when you step away, then complete and submit it for review. Revise anything sent back."}
             </p>
           </div>
+          <div className="flex flex-wrap gap-2">
+          {isCEO && [["department", "Add department"], ["type", "Add task type"]].map(([kind, label]) => (
+            <button key={kind} type="button" onClick={() => setAdding(kind)}
+              className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-700 shadow-sm hover:bg-slate-50">
+              <Plus size={17} /> {label}
+            </button>
+          ))}
           {canAssign && (
             <button onClick={openCreate} className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-slate-950 px-4 text-sm font-semibold text-white shadow-sm hover:bg-slate-800">
               <Plus size={17} /> Assign task
             </button>
           )}
+          </div>
         </div>
 
         {shownError && !showForm && !selected && (
@@ -1432,8 +1533,12 @@ export default function Tasks() {
         uploadingFile={uploadingFile}
         submissionNote={submissionNote} onSubmissionNote={setSubmissionNote}
       />
+      {isCEO && adding && (
+        <AddDialog kind={adding} uid={uid} departments={ALL_DEPARTMENTS} onClose={() => setAdding(null)} onDone={setNotice} />
+      )}
       <TaskForm
         open={showForm} editing={!!editing} form={form} taskTypes={formTaskTypes} deptLocked={isDeptManager}
+        deptPicker={isCEO} departments={[...new Set([...TASK_TYPES.map(([, , d]) => d), ...customDepts])]}
         assignees={assigneesFor(form.department)} clients={clients} saving={saving} error={error}
         onClose={() => { if (!saving) { setShowForm(false); setEditing(null); setError(""); } }}
         onChange={updateForm} onSubmit={saveTask}
